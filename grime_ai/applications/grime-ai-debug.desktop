@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=GRIME-AI (with debugging)
+Comment=Run GRIME-AI in a terminal to see its log output
+Exec=bash -c "grime-ai; echo; read -rp 'GRIME-AI exited. Press Enter to close'"
+Icon=grime-ai
+Terminal=true
+Categories=Science;Education;
