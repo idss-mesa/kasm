@@ -243,6 +243,8 @@ gpu/                            NVIDIA GPU variant (:gpu), layered FROM the CPU 
   applications/                 menu entries: GPU Monitor, GPU Check, GLX Spheres
   test-gpu.sh                   GPU smoke test (make test-gpu)
   de-tool.json                  DE admin tool-import body for mesa-kasm-gpu
+grime_ai/                       Grime AI Ubuntu Desktop: GRIME-AI on :latest / :gpu, published as
+                                vice/mesa-kasm-grime-ai (own Makefile, tests, DE specs; see grime_ai/README.md)
 Makefile                        local build/push/run (+ pull-base / build-gpu / test-gpu / push-gpu / run-gpu)
 .github/workflows/              harbor.yml (build+push), harbor-gpu.yml (manual GPU build+push), security.yml (hadolint + trivy)
 ```
@@ -251,6 +253,10 @@ Makefile                        local build/push/run (+ pull-base / build-gpu / 
 
 - [CyVerse VICE apps](https://learning.cyverse.org/vice/) · [GoCommands](https://learning.cyverse.org/ds/gocommands/) · [AI Verde](https://aiverde-docs.cyverse.ai/) · [MESA docs](https://idss-mesa.github.io/docs/)
 - Upstream: [cyverse-vice/kasm-ubuntu](https://github.com/cyverse-vice/kasm-ubuntu) · MESA org: <https://github.com/idss-mesa>
+
+## Grime AI Ubuntu Desktop (`grime_ai/`)
+
+[GRIME-AI](https://github.com/GRIME-Lab/GRIME-AI) 2.2.4.5 layered on this desktop: `harbor.cyverse.org/vice/mesa-kasm-grime-ai:2.2.4.5` (CPU, on `:latest`) and `:2.2.4.5-gpu` (CUDA, on `:gpu`), with SAM2.1/YOLO11 weights, the vice-app-integrator MCP server and MESA docs instructions for the agents. DE apps **Grime AI Ubuntu Desktop** and **Grime AI Ubuntu Desktop (GPU)**. Build, test and DE registration: [grime_ai/README.md](grime_ai/README.md).
 
 ## AI Sandbox variants (`:sandbox`, `:gpu-sandbox`)
 

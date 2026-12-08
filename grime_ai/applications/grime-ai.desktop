@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=GRIME-AI
+GenericName=Time-lapse Imagery Analysis
+Comment=GRIME-AI: ground-based time-lapse imagery from data acquisition to model deployment
+Exec=grime-ai
+Icon=grime-ai
+Terminal=false
+Categories=Science;Education;Graphics;
+StartupWMClass=grime-ai

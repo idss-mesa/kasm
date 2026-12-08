@@ -1,0 +1,26 @@
+{
+  "name": "grime-ai-kasm",
+  "version": "2.2.4.5",
+  "description": "Grime AI Ubuntu Desktop: GRIME-AI 2.2.4.5 (ground-based time-lapse imagery: data acquisition, ROI analysis, SAM2/YOLO11/SegFormer) on the MESA KASM Ubuntu 24.04 desktop (KasmVNC), CPU PyTorch, plus the MESA agentic AI CLIs and Data Store tooling.",
+  "attribution": "GRIME-AI by the GRIME Lab (Troy Gilmore, John Stranzl), Apache-2.0: https://github.com/GRIME-Lab/GRIME-AI",
+  "type": "interactive",
+  "interactive": true,
+  "restricted": false,
+  "container": {
+    "image": {"name": "harbor.cyverse.org/vice/mesa-kasm-grime-ai", "tag": "2.2.4.5"},
+    "network_mode": "bridge",
+    "working_directory": "/home/kasm-user/data-store",
+    "uid": 1000,
+    "skip_tmp_mount": true,
+    "max_cpu_cores": 16,
+    "min_memory_limit": 8589934592,
+    "memory_limit": 17179869184,
+    "container_ports": [{"container_port": 6901}],
+    "interactive_apps": {
+      "name": "cas-proxy",
+      "image": "discoenv/cas-proxy",
+      "cas_url": "https://olson.cyverse.org/cas",
+      "cas_validate": "validate"
+    }
+  }
+}

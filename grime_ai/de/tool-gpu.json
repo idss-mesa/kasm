@@ -1,0 +1,32 @@
+{
+  "name": "grime-ai-kasm-gpu",
+  "version": "2.2.4.5-gpu",
+  "description": "Grime AI Ubuntu Desktop (GPU): GRIME-AI 2.2.4.5 with CUDA 12.9 PyTorch on one NVIDIA GPU (SAM2/YOLO11/SegFormer training and inference), on the MESA KASM Ubuntu 24.04 GPU desktop (KasmVNC, GPU OpenGL, Ollama), plus the MESA agentic AI CLIs and Data Store tooling.",
+  "attribution": "GRIME-AI by the GRIME Lab (Troy Gilmore, John Stranzl), Apache-2.0: https://github.com/GRIME-Lab/GRIME-AI",
+  "type": "interactive",
+  "interactive": true,
+  "restricted": false,
+  "container": {
+    "image": {"name": "harbor.cyverse.org/vice/mesa-kasm-grime-ai", "tag": "2.2.4.5-gpu"},
+    "network_mode": "bridge",
+    "working_directory": "/home/kasm-user/data-store",
+    "uid": 1000,
+    "skip_tmp_mount": true,
+    "pids_limit": 1024,
+    "min_cpu_cores": 4,
+    "max_cpu_cores": 8,
+    "min_memory_limit": 17179869184,
+    "memory_limit": 34359738368,
+    "min_gpus": 1,
+    "max_gpus": 1,
+    "gpu_models": ["NVIDIA-A16"],
+    "container_ports": [{"container_port": 6901}],
+    "container_devices": [{"host_path": "/dev/shm", "container_path": "2Gi"}],
+    "interactive_apps": {
+      "name": "cas-proxy",
+      "image": "discoenv/cas-proxy",
+      "cas_url": "https://olson.cyverse.org/cas",
+      "cas_validate": "validate"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=SAGE (GRIME-AI)
+Comment=Segmentation & Annotation for Geospatial Ecohydrology
+Exec=grime-ai-sage
+Icon=grime-ai-sage
+Terminal=false
+Categories=Science;Education;Graphics;
