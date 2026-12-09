@@ -4,10 +4,12 @@
 
 | Image | Base | PyTorch |
 | --- | --- | --- |
-| `harbor.cyverse.org/vice/mesa-kasm-grime-ai:2.2.4.5` (also `:latest`) | `mesa-kasm:latest` | 2.8 CPU |
-| `harbor.cyverse.org/vice/mesa-kasm-grime-ai:2.2.4.5-gpu` (also `:gpu`) | `mesa-kasm:gpu` | 2.8 CUDA 12.9 |
+| `harbor.cyverse.org/vice/mesa-kasm-grime-ai:2.2.4.5-1` (also `:latest`) | `mesa-kasm:latest` | 2.8 CPU |
+| `harbor.cyverse.org/vice/mesa-kasm-grime-ai:2.2.4.5-1-gpu` (also `:gpu`) | `mesa-kasm:gpu` | 2.8 CUDA 12.9 |
 
-Both images keep everything from their base: the KasmVNC XFCE desktop on port 6901, the agent CLIs, the MESA MCP servers and the Data Store tools (see [../README.md](../README.md)). On `:gpu` you also get GPU OpenGL, Ollama and `mesa-gpu-check`.
+The versioned tag is `<GRIME-AI version>-<image revision>`: `2.2.4.5-1` is the first rebuild of 2.2.4.5 (on the base images that have the metrics beacon). The earlier `2.2.4.5` and `2.2.4.5-gpu` tags stay as they were pushed.
+
+Both images keep everything from their base: the KasmVNC XFCE desktop on port 6901, the agent CLIs, the MESA MCP servers, the Data Store tools and the metrics beacon behind the MESA Portal's Usage charts (see [../README.md](../README.md)). On `:gpu` you also get GPU OpenGL, Ollama and `mesa-gpu-check`.
 
 ## What this layer adds
 
@@ -34,9 +36,13 @@ vice-app-integrator is a private repo, so the build does not clone it: `make bui
 
 Image sizes (uncompressed): CPU 23.7 GB (`mesa-kasm:latest` is 17 GB), GPU 43.9 GB (`mesa-kasm:gpu` is 27.8 GB). Most of the GPU difference is the CUDA PyTorch stack in `/opt/grimeai`; conda-forge has no CUDA 12.6 build of PyTorch 2.8, only 12.9, which runs on R535 hosts through the base's probe-gated cuda-compat (tested on a T4 with driver 535).
 
-`test-grime-ai.sh` checks the version, the baked weights, launchers, file ownership, the MCP setup for every agent, the docs instructions and a vice-app-integrator MCP `tools/list` handshake (T1), loads the SAM2.1 tiny checkpoint and runs one prediction (T2, on CUDA for `gpu`), then starts the desktop as VICE does and confirms the GRIME-AI main window is still up after 60 s (T3). Both images passed on gpu06 on 2026-12-08 (GPU: Tesla T4, driver 535).
+`test-grime-ai.sh` checks the version, the baked weights, launchers, file ownership, the MCP setup for every agent, the docs instructions and a vice-app-integrator MCP `tools/list` handshake (T1), loads the SAM2.1 tiny checkpoint and runs one prediction (T2, on CUDA for `gpu`), then starts the desktop as VICE does and confirms the GRIME-AI main window is still up after 60 s (T3). The `2.2.4.5` and `2.2.4.5-gpu` images passed on gpu06 on 2026-12-08 (GPU: Tesla T4, driver 535).
 
-To move to a new GRIME-AI release, change `grime_version` in the Makefile, the `GRIME_VERSION` default in the Dockerfile, and the versions in `de/`. The base images are unpinned (`mesa-kasm:latest` / `:gpu`); `make pull-base` before each build.
+T3 also checks the metrics beacon (added after that run): `MESA_METRICS` lines on the container log and exactly one beacon process, as uid 1000. Nothing in `grime_ai/` starts the beacon. It comes with the base's `vnc_startup.sh`, so build on base images that have it.
+
+To move to a new GRIME-AI release, change `grime_version` in the Makefile, the `GRIME_VERSION` default in the Dockerfile, and the versions in `de/`, and set `image_rev` back to 1. The base images are unpinned (`mesa-kasm:latest` / `:gpu`); `make pull-base` before each build.
+
+To rebuild the same GRIME-AI release (for example on new base images), bump `image_rev` in the Makefile and `image.tag` in `de/tool-cpu.json` / `de/tool-gpu.json`. `make build`, `test` and `push` all use `<grime_version>-<image_rev>` (GPU: `-gpu` appended), so after the bump the earlier versioned tags are left alone. Nothing here or on Harbor stops a second push of the same tag: before `make push`, check that the new tag is not on Harbor yet (`docker manifest inspect <image>:<tag>`). `:latest` and `:gpu` move with every push. Then change only the image tag of the two existing DE tools (DE admin; do not re-run `de/register.py` for a tag change).
 
 ## DE tools and apps
 
@@ -45,8 +51,8 @@ To move to a new GRIME-AI release, change `grime_version` in the Makefile, the `
 | DE app | **Grime AI Ubuntu Desktop** | **Grime AI Ubuntu Desktop (GPU)** |
 | Tool (name / version) | `grime-ai-kasm` / `2.2.4.5` | `grime-ai-kasm-gpu` / `2.2.4.5-gpu` |
 | Spec | [de/tool-cpu.json](de/tool-cpu.json) | [de/tool-gpu.json](de/tool-gpu.json) |
-| Image tag | `2.2.4.5` | `2.2.4.5-gpu` |
-| Resources | up to 16 cores, 16 GiB | 4–8 cores, 16–32 GiB, 1 × NVIDIA A16, 2 GiB `/dev/shm` |
+| Image tag | `2.2.4.5-1` | `2.2.4.5-1-gpu` |
+| Resources | up to 32 cores, 8–128 GiB | 4–32 cores, 16–128 GiB, 1–4 × NVIDIA A16, 2 GiB `/dev/shm` |
 
 Both: interactive, `bridge` network, cas-proxy, port 6901, UID 1000, working directory `/home/kasm-user/data-store`, skip `/tmp` mount.
 
@@ -55,7 +61,7 @@ Both: interactive, `bridge` network, cas-proxy, port 6901, UID 1000, working dir
 ```bash
 export VICE_INTEGRATOR_USERNAME=<cyverse-user>
 read -rs VICE_INTEGRATOR_PASSWORD && export VICE_INTEGRATOR_PASSWORD
-python3 de/register.py            # CPU tool + app
+python3 de/register.py            # CPU tool + app (add --admin: its 128 GiB limit is above the user API's 16 GiB cap)
 python3 de/register.py --gpu-only --admin   # GPU tool + app (DE admin account)
 ```
 

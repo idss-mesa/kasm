@@ -13,7 +13,9 @@
 #               (gpu mode: on CUDA, in the launcher's CUDA env)
 #   T3 desktop  VICE-like start (--user 1000, default entrypoint): KasmVNC answers
 #               on 6901, then `grime-ai` started in the XFCE session is still
-#               running after 60 s and has mapped a window
+#               running after 60 s and has mapped a window; the base image's
+#               metrics beacon (mesa-metrics.sh) prints MESA_METRICS lines to the
+#               container log and runs exactly once, as uid 1000
 #
 # Exits non-zero if any test fails. Containers are always removed.
 set -uo pipefail
@@ -36,6 +38,13 @@ trap 'exit 130' INT TERM
 FAILED=0
 record() { printf '[%s] %s: %s\n' "$2" "$1" "$3"; [ "$2" = PASS ] || FAILED=$((FAILED + 1)); }
 say() { printf '\n\e[1m== %s\e[0m\n' "$*"; }
+# the running metrics beacons in $NAME as "uid pid" lines. Only the beacon's own
+# /bin/sh counts: its short-lived $(...) subshells share its command line, so every
+# match whose parent is itself a beacon is left out
+beacons() {
+    docker top "$NAME" -eo uid,pid,ppid,args | awk 'NR > 1 && $4 == "/bin/sh" && $5 == "/usr/local/bin/mesa-metrics.sh" {
+        u[$2] = $1; pp[$2] = $3 } END { for (k in pp) if (!(pp[k] in pp)) print u[k], k }'
+}
 
 echo "Image: $IMAGE   mode: $MODE   expected grime-ai: $GRIME_VERSION"
 docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "image $IMAGE not found" >&2; exit 2; }
@@ -143,6 +152,26 @@ case "$code" in
             record desktop PASS "KasmVNC $code; grime-ai running after 60 s: $(echo "$out" | head -1 | sed 's/^ *//' | cut -c1-120)"
         else
             record desktop FAIL "$out"
+        fi
+        # the metrics beacon comes with the base image's vnc_startup.sh (nothing in
+        # grime_ai/ starts it): a MESA_METRICS line on the container log (one every
+        # 10 s; poll up to 30 s) and exactly one beacon (one retry), as uid 1000
+        line="" t1=$SECONDS
+        while :; do
+            line=$(docker logs "$NAME" 2>&1 | grep -a '^MESA_METRICS v1 {' | tail -1)
+            [ -z "$line" ] && [ $((SECONDS - t1)) -lt 30 ] || break
+            sleep 3
+        done
+        b=$(beacons); n=$(printf '%s\n' "$b" | grep -c .)
+        [ "$n" = 1 ] || { sleep 3; b=$(beacons); n=$(printf '%s\n' "$b" | grep -c .); }
+        if [ -z "$line" ]; then
+            record beacon FAIL "no '^MESA_METRICS v1 {' line in docker logs within 30 s (base image without the beacon? make pull-base)"
+        elif [ "$n" != 1 ]; then
+            record beacon FAIL "$n beacon processes, expected exactly 1 (uid pid: $(printf '%s\n' "$b" | paste -sd ';' -))"
+        elif [ "${b%% *}" != 1000 ]; then
+            record beacon FAIL "the beacon runs as uid ${b%% *}, expected 1000"
+        else
+            record beacon PASS "MESA_METRICS v1 lines on the container log; 1 beacon, uid 1000"
         fi ;;
     *) record desktop FAIL "KasmVNC did not answer (last code $code); $(docker logs --tail 20 "$NAME" 2>&1)" ;;
 esac
