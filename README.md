@@ -94,6 +94,12 @@ It validates the key against `/v1/models`, lists your models, and writes `~/.con
 - **Claude Code** — uses `ccr` for non-Anthropic models (`ccr code`), or the native `ANTHROPIC_BASE_URL` env path if your course serves Anthropic models.
 - **Codex** — *not* wired to AI Verde: Codex dropped Chat Completions support and AI Verde does not serve the Responses API. It runs on its own OpenAI auth.
 
+## Usage metrics
+
+`vnc_startup.sh` starts `/usr/local/bin/mesa-metrics.sh` (the MESA metrics beacon) in the background as `kasm-user`, before the per-user setup and the desktop. Every 10 s it prints one `MESA_METRICS v1 {...}` line (CPU, memory, disk and network counters, and GPU load on `:gpu`) to the container log. The MESA Portal draws its Analyses → Monitor → **Usage** charts from these lines. The script only reads cgroup and `/proc` files (and calls `nvidia-smi` when present), opens no port and needs no root. `:gpu`, `:sandbox`, `:gpu-sandbox` and the Grime AI images inherit it from `:latest`. To turn it off, set the container environment variable `MESA_METRICS_DISABLE=1`.
+
+`latest/mesa-metrics.sh` is a byte-for-byte copy of `deploy/vice/mesa-metrics.sh` in idss-mesa/mesa-portal (SHA-256 `35161bc4310bcdfd8b13ffad51194c71b1e5a487c61368aa4418283b589533b5`). Do not edit it here: change it in mesa-portal first, then copy it.
+
 ## GPU variant (`:gpu`)
 
 `harbor.cyverse.org/vice/mesa-kasm:gpu` is built from [`gpu/Dockerfile`](gpu/Dockerfile) on top of `:latest`, so it has the same desktop, agent CLIs and MCP servers, plus:
@@ -177,11 +183,11 @@ make push-gpu
 `make build build-gpu` layers on a fresh local CPU build instead of the published one. `gpu/test-gpu.sh` runs these checks:
 
 - **Static:** the host driver is injected, nothing is baked, the menu launchers are valid, uid 1000 can read every MESA file, and the apt pin leaves the driver packages with no install candidate (that part is skipped without network).
-- **Start:** a VICE-like start (`--user 1000`, `IPLANT_USER`) serves KasmVNC on 6901, and Xvnc/XFCE are still up after 45 s.
+- **Start:** a VICE-like start (`--user 1000`, `IPLANT_USER`) serves KasmVNC on 6901, and Xvnc/XFCE are still up after 45 s. The metrics beacon prints `MESA_METRICS` lines to the container log, runs exactly once as uid 1000, and reports the GPU in `gpus`.
 - **Check:** `mesa-gpu-check --ollama` passes in the desktop session's environment.
 - **Rendering:** VirtualGL, session GLX and Vulkan render on the allocated GPU; `__GLX_VENDOR_LIBRARY_NAME=mesa` moves one app to llvmpipe.
 - **Terminal:** a desktop shell has `conda`, the system `python3` and a working `nvitop`; a `docker exec ... bash -i` shell gets the same CUDA forward-compat state as the desktop.
-- **No GPU:** without a GPU, the desktop still starts and the check reports the missing GPU.
+- **No GPU:** without a GPU, the desktop still starts, the check reports the missing GPU, and the beacon prints `"gpus":[]`.
 
 It prints a PASS/FAIL table and exits non-zero on any failure.
 
@@ -225,7 +231,8 @@ The Dockerfile copies all config/asset files *after* the heavy layers, so editin
 ```
 latest/
   Dockerfile                    image definition (KASM noble desktop + MESA agentic stack)
-  vnc_startup.sh                container entrypoint (sources mesa-init, then starts KasmVNC + desktop)
+  vnc_startup.sh                container entrypoint (starts the metrics beacon, sources mesa-init, then starts KasmVNC + desktop)
+  mesa-metrics.sh               metrics beacon: a MESA_METRICS line on the container log every 10 s (copy from mesa-portal, do not edit)
   kasmvnc_defaults.yaml         KasmVNC server defaults
   mesa-init.sh                  per-user startup (iRODS config, Data Store dotfile import, .env files, S3/OSN mounts)
   01-custom                     MESA ANSI splash screen (/etc/motd)
@@ -256,7 +263,7 @@ Makefile                        local build/push/run (+ pull-base / build-gpu / 
 
 ## Grime AI Ubuntu Desktop (`grime_ai/`)
 
-[GRIME-AI](https://github.com/GRIME-Lab/GRIME-AI) 2.2.4.5 layered on this desktop: `harbor.cyverse.org/vice/mesa-kasm-grime-ai:2.2.4.5` (CPU, on `:latest`) and `:2.2.4.5-gpu` (CUDA, on `:gpu`), with SAM2.1/YOLO11 weights, the vice-app-integrator MCP server and MESA docs instructions for the agents. DE apps **Grime AI Ubuntu Desktop** and **Grime AI Ubuntu Desktop (GPU)**. Build, test and DE registration: [grime_ai/README.md](grime_ai/README.md).
+[GRIME-AI](https://github.com/GRIME-Lab/GRIME-AI) 2.2.4.5 layered on this desktop: `harbor.cyverse.org/vice/mesa-kasm-grime-ai:2.2.4.5-1` (CPU, on `:latest`) and `:2.2.4.5-1-gpu` (CUDA, on `:gpu`), with SAM2.1/YOLO11 weights, the vice-app-integrator MCP server and MESA docs instructions for the agents. DE apps **Grime AI Ubuntu Desktop** and **Grime AI Ubuntu Desktop (GPU)**. Build, test and DE registration: [grime_ai/README.md](grime_ai/README.md).
 
 ## AI Sandbox variants (`:sandbox`, `:gpu-sandbox`)
 

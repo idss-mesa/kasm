@@ -6,6 +6,8 @@ set -e
 # .env files, OSN mounts. Sourced (not set -e) so exported vars reach the
 # desktop session and a failed mount never aborts startup.
 set +e
+# MESA analysis-monitor beacon: a MESA_METRICS line every 10 s on the container log
+if [ -x /usr/local/bin/mesa-metrics.sh ]; then /usr/local/bin/mesa-metrics.sh </dev/null & fi
 source /usr/local/bin/mesa-init.sh
 set -e
 
