@@ -164,6 +164,7 @@ WORKDIR /home/kasm-user/data-store
 USER root
 COPY kasmvnc_defaults.yaml /usr/share/kasmvnc/kasmvnc_defaults.yaml
 COPY --chmod=755 vnc_startup.sh /dockerstartup/vnc_startup.sh
+COPY --chmod=755 mesa-metrics.sh /usr/local/bin/mesa-metrics.sh
 
 COPY --chmod=755 01-custom /etc/motd
 COPY mesa-prompt.sh /etc/profile.d/mesa-prompt.sh

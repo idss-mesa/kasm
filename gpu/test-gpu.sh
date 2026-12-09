@@ -16,7 +16,9 @@
 #                 but not the CUDA toolkit
 #   T2 start      VICE-like start (--user 1000, IPLANT_USER, default entrypoint):
 #                 KasmVNC answers on 6901 and, 45 s after start, Xvnc and XFCE are
-#                 still up with no 'Failed to create gbm'
+#                 still up with no 'Failed to create gbm'; the metrics beacon
+#                 (mesa-metrics.sh) prints MESA_METRICS lines to the container log,
+#                 runs exactly once, as uid 1000, and reports the GPU in "gpus"
 #   T3 gpu-check  `mesa-gpu-check --ollama` in the desktop session's environment
 #                 exits 0 (driver, CUDA/compat, PyTorch, Ollama 100% GPU, GL, Vulkan)
 #   T4 desktop    VirtualGL EGL GLX, the session's default GLX and Vulkan all render
@@ -25,7 +27,8 @@
 #                 a `docker exec ... bash -i` shell gets the session's CUDA
 #                 forward-compat state, and `set -e; . ~/.bashrc` still succeeds
 #   T5 no-GPU     without a GPU the desktop still starts (GL mode mesa, llvmpipe)
-#                 and mesa-gpu-check reports the missing GPU (non-zero) cleanly
+#                 and mesa-gpu-check reports the missing GPU (non-zero) cleanly; the
+#                 metrics beacon still runs once and prints "gpus":[]
 #
 # Exits non-zero if any test fails. Containers are always removed.
 set -uo pipefail
@@ -87,6 +90,48 @@ desktop_alive() { # name started_at
     gbm=$( { docker logs "$name" 2>&1; docker exec "$name" sh -c 'cat "$HOME"/.vnc/*.log 2>/dev/null'; } | grep -c 'Failed to create gbm')
     [ "$gbm" = 0 ] || { echo "'Failed to create gbm' in the logs"; return 1; }
     echo "Xvnc + xfce4-session up after ${SETTLE} s, no 'Failed to create gbm'"
+}
+
+# newest MESA_METRICS line in the container log (mesa-metrics.sh, started by
+# vnc_startup.sh, prints one every 10 s). Polls up to 30 s until there is one and it
+# contains the fixed string given; prints the newest line either way
+beacon_line() { # name [string]
+    local name=$1 want=${2:-} line="" t0=$SECONDS
+    while :; do
+        line=$(docker logs "$name" 2>&1 | grep -a '^MESA_METRICS v1 {' | tail -1)
+        case "$line" in ?*"$want"*) printf '%s\n' "$line"; return 0 ;; esac
+        [ $((SECONDS - t0)) -lt 30 ] || break
+        sleep 3
+    done
+    printf '%s\n' "$line"
+    return 1
+}
+
+# the running beacons as "uid pid" lines. Only the beacon's own /bin/sh counts: its
+# short-lived $(...) subshells share its command line, so every match whose parent
+# is itself a beacon is left out
+beacons() { # name
+    docker top "$1" -eo uid,pid,ppid,args | awk 'NR > 1 && $4 == "/bin/sh" && $5 == "/usr/local/bin/mesa-metrics.sh" {
+        u[$2] = $1; pp[$2] = $3 } END { for (k in pp) if (!(pp[k] in pp)) print u[k], k }'
+}
+
+# the metrics beacon: MESA_METRICS lines on the container log, exactly one beacon
+# process (one retry), running as uid 1000, and a "gpus" array that lists the
+# GPU(s), or is [] without one
+beacon_ok() { # name gpu|nogpu
+    local name=$1 line b n g
+    line=$(beacon_line "$name") || { echo "no '^MESA_METRICS v1 {' line in docker logs within 30 s"; return 1; }
+    b=$(beacons "$name"); n=$(grep -c . <<<"$b")
+    [ "$n" = 1 ] || { sleep 3; b=$(beacons "$name"); n=$(grep -c . <<<"$b"); }
+    [ "$n" = 1 ] || { echo "$n beacon processes, expected exactly 1 (uid pid: $(paste -sd ';' - <<<"$b"))"; return 1; }
+    [ "${b%% *}" = 1000 ] || { echo "the beacon runs as uid ${b%% *}, expected 1000"; return 1; }
+    if [ "$2" = gpu ]; then
+        line=$(beacon_line "$name" '"gpus":[{') || { echo "\"gpus\" is empty in the newest MESA_METRICS line (waited 30 s), expected the GPU: ...$(tail -c 100 <<<"$line")"; return 1; }
+    else
+        case "$line" in *'"gpus":[]}') ;; *) echo "\"gpus\" is not [] without a GPU: ...$(tail -c 100 <<<"$line")"; return 1 ;; esac
+    fi
+    g=${line##*\"gpus\":}
+    echo "MESA_METRICS v1 lines on the container log; 1 beacon, uid 1000; gpus ${g%\}}"
 }
 
 # run a bash snippet inside the container with the XFCE session's GL/runtime env
@@ -197,6 +242,11 @@ if web=$(wait_web "$GPU_C"); then
     else
         record "T2 desktop stable (GPU)" FAIL "$alive"
     fi
+    if beacon=$(beacon_ok "$GPU_C" gpu); then
+        record "T2 metrics beacon (GPU)" PASS "$beacon"
+    else
+        record "T2 metrics beacon (GPU)" FAIL "$beacon"
+    fi
 else
     record "T2 KasmVNC answers (GPU)" FAIL "$web"
 fi
@@ -283,6 +333,11 @@ if web=$(wait_web "$NOGPU_C"); then
         fi
     else
         record "T5 desktop without GPU" FAIL "$alive"
+    fi
+    if beacon=$(beacon_ok "$NOGPU_C" nogpu); then
+        record "T5 metrics beacon (no GPU)" PASS "$beacon"
+    else
+        record "T5 metrics beacon (no GPU)" FAIL "$beacon"
     fi
     session_exec "$NOGPU_C" 'mesa-gpu-check' > "$LOGDIR/nogpu-check.log" 2>&1
     rc=$?

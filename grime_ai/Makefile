@@ -1,11 +1,15 @@
 # GRIME AI Ubuntu Desktop — GRIME-AI on the MESA KASM desktop (CPU and NVIDIA GPU)
 platform = linux/amd64
 grime_version = 2.2.4.5
+# image revision of this GRIME-AI version: bump it for every rebuild that is pushed
+# (e.g. on a new base image). Never overwrite a pushed versioned tag: nothing here or
+# on Harbor stops it, so check first with `docker manifest inspect <image>:<tag>`.
+image_rev ?= 1
 repo = harbor.cyverse.org/vice/mesa-kasm-grime-ai
 kasm_repo = harbor.cyverse.org/vice/mesa-kasm
 
-cpu_tags = -t "$(repo):$(grime_version)" -t "$(repo):latest"
-gpu_tags = -t "$(repo):$(grime_version)-gpu" -t "$(repo):gpu"
+cpu_tags = -t "$(repo):$(grime_version)-$(image_rev)" -t "$(repo):latest"
+gpu_tags = -t "$(repo):$(grime_version)-$(image_rev)-gpu" -t "$(repo):gpu"
 
 # vice-app-integrator is a private repo: its source enters the build as the
 # `via-src` context, a git-archive export of exactly via_commit from a local clone
@@ -36,17 +40,17 @@ build-gpu: via-src ## GPU image (CUDA 12.9 PyTorch) on mesa-kasm:gpu
 		$(via_args) $(gpu_tags) --load .
 
 test:             ## smoke test the CPU image (no GPU needed)
-	./test-grime-ai.sh "$(repo):$(grime_version)"
+	./test-grime-ai.sh "$(repo):$(grime_version)-$(image_rev)"
 
 test-gpu:         ## smoke test the GPU image (NVIDIA GPU + nvidia-container-toolkit; GPU=<index>)
-	./test-grime-ai.sh "$(repo):$(grime_version)-gpu" gpu
+	./test-grime-ai.sh "$(repo):$(grime_version)-$(image_rev)-gpu" gpu
 
 push:
-	docker push "$(repo):$(grime_version)"
+	docker push "$(repo):$(grime_version)-$(image_rev)"
 	docker push "$(repo):latest"
 
 push-gpu:
-	docker push "$(repo):$(grime_version)-gpu"
+	docker push "$(repo):$(grime_version)-$(image_rev)-gpu"
 	docker push "$(repo):gpu"
 
 run:              ## loopback only: outside VICE the desktop is unauthenticated
