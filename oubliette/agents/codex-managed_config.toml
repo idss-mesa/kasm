@@ -1,0 +1,46 @@
+# Oubliette: Codex CLI managed configuration. Installed root-owned as
+# /etc/codex/managed_config.toml by install-agents.sh (agent variant only).
+#
+# This layer is read after ~/.codex/config.toml, project config and -c flags
+# and wins over all of them (Codex 0.164.0, codex-rs/config/src/loader). It
+# makes plain "codex" and "codex exec" use the local model with no flags. The
+# constraints that back it up are in /etc/codex/requirements.toml.
+#
+# install-agents.sh writes the build's model name (OUBLIETTE_MODEL) and context
+# length (OUBLIETTE_CONTEXT_LENGTH) over the defaults below.
+
+model = "qwen3.5:9b"
+model_provider = "oubliette"
+model_context_window = 32768
+
+web_search = "disabled"
+check_for_update_on_startup = false
+
+# See requirements.toml: the sandbox does not work in this container, and
+# commands must be able to reach the audit spool.
+sandbox_mode = "danger-full-access"
+
+[model_providers.oubliette]
+name = "Oubliette local model (Ollama)"
+base_url = "http://127.0.0.1:11434/v1"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+request_max_retries = 1
+stream_max_retries = 1
+
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false
+
+[otel]
+exporter = "none"
+trace_exporter = "none"
+metrics_exporter = "none"
+log_user_prompt = false
+
+[mcp_servers.filesystem]
+command = "/usr/local/bin/mcp-server-filesystem"
+args = ["/home/kasm-user/workspace"]

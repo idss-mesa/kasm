@@ -1,0 +1,41 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "ollama/qwen3.5:9b",
+  "small_model": "ollama/qwen3.5:9b",
+  "enabled_providers": ["ollama"],
+  "share": "disabled",
+  "autoupdate": false,
+  "instructions": ["/etc/opencode/AGENTS.md"],
+  "plugin": ["file:///opt/oubliette/opencode/opencode-audit.js"],
+  "provider": {
+    "ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Oubliette local model (Ollama)",
+      "options": {
+        "baseURL": "http://127.0.0.1:11434/v1",
+        "apiKey": "ollama"
+      },
+      "models": {
+        "qwen3.5:9b": {
+          "name": "qwen3.5:9b (local)",
+          "tool_call": true,
+          "limit": {
+            "context": 32768,
+            "output": 4096
+          }
+        }
+      }
+    }
+  },
+  "permission": {
+    "webfetch": "deny",
+    "websearch": "deny"
+  },
+  "mcp": {
+    "filesystem": {
+      "type": "local",
+      "command": ["/usr/local/bin/mcp-server-filesystem", "/home/kasm-user/workspace"],
+      "enabled": true
+    }
+  }
+}

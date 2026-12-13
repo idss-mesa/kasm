@@ -1,0 +1,23 @@
+# Build context of the KASM Ubuntu Oubliette images (oubliette/Dockerfile).
+# Keeps repo metadata, docs, DE specs and the test harness out of the context,
+# so none of them can end up in an image layer.
+**/.git
+**/.github
+**/*.md
+**/LICENSE
+**/.gitignore
+**/.DS_Store
+**/*.swp
+**/.ipynb_checkpoints
+**/__pycache__
+**/*.pyc
+# The two Markdown files the Dockerfile copies into the agent image as managed
+# agent instructions. These lines must stay below `**/*.md`: the last matching
+# pattern wins.
+!agents/OUBLIETTE-AGENTS.md
+!agents/claude-CLAUDE.md
+# Not image content: DE registration, tests, build scratch
+de
+tests
+test-oubliette.sh
+**/.build

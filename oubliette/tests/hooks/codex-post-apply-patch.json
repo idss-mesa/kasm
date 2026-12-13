@@ -1,0 +1,13 @@
+{
+  "hook_event_name": "PostToolUse",
+  "cwd": "/home/kasm-user/workspace",
+  "tool_name": "apply_patch",
+  "tool_use_id": "@ID@",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** Add File: notes-@ID@.txt\n+@SECRET@ patient line\n+@SECRET@ second line\n*** End Patch"
+  },
+  "tool_response": {
+    "output": "@SECRET@ Success. Updated the following files",
+    "exit_code": 0
+  }
+}

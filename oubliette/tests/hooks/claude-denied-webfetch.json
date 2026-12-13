@@ -1,0 +1,14 @@
+{
+  "session_id": "0f0f0f0f-test",
+  "transcript_path": "/home/kasm-user/.claude/projects/test/session.jsonl",
+  "cwd": "/home/kasm-user/workspace",
+  "permission_mode": "default",
+  "hook_event_name": "PermissionDenied",
+  "tool_name": "WebFetch",
+  "tool_use_id": "@ID@",
+  "tool_input": {
+    "url": "https://example.invalid/@ID@",
+    "prompt": "@SECRET@ summarise this page"
+  },
+  "reason": "WebFetch is denied by managed settings"
+}

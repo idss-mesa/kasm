@@ -1,0 +1,14 @@
+{
+  "hook_event_name": "PreToolUse",
+  "cwd": "/home/kasm-user/workspace",
+  "tool_name": "shell",
+  "tool_use_id": "@ID@",
+  "tool_input": {
+    "command": [
+      "bash",
+      "-lc",
+      "ls -la /home/kasm-user/workspace # @ID@"
+    ],
+    "workdir": "/home/kasm-user/workspace"
+  }
+}

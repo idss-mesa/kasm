@@ -1,0 +1,11 @@
+; npm "builtin" configuration — KASM Ubuntu Oubliette: npm has no registry.
+; Installed by remove-apps.sh as <npm package dir>/npmrc, which for the
+; nodejs.org tarball in this image is /usr/local/lib/node_modules/npm/npmrc
+; (/etc/npmrc is not read). Port 9 is the discard port: nothing listens there.
+; Deterrence only: a registry= line in ~/.npmrc, a project .npmrc,
+; --registry or npm_config_registry override it.
+registry=http://127.0.0.1:9/
+offline=true
+audit=false
+fund=false
+update-notifier=false

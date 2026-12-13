@@ -1,7 +1,8 @@
-# Image security scanning for the mesa-kasm CyVerse VICE image.
-# hadolint lints the Dockerfiles (CPU latest/ and GPU gpu/) on every PR; trivy
-# scans the published Harbor images (:latest and :gpu) weekly + on demand (not
-# rebuilt per PR). Report-only by default.
+# Image security scanning for the mesa-kasm CyVerse VICE images.
+# hadolint lints the Dockerfiles (CPU latest/, GPU gpu/ and oubliette/) on every
+# PR; trivy scans the published Harbor images weekly + on demand (not rebuilt per
+# PR): mesa-kasm :latest, :gpu, :sandbox and :gpu-sandbox, and the two current
+# KASM Ubuntu Oubliette tags. Report-only by default.
 name: security
 
 on:
@@ -34,42 +35,97 @@ jobs:
           config: .hadolint.yaml
           failure-threshold: warning
           no-fail: true            # report-only — set false to gate the PR
+      - name: Lint Oubliette Dockerfile (hadolint)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: oubliette/Dockerfile
+          config: .hadolint.yaml
+          failure-threshold: warning
+          no-fail: true            # report-only — set false to gate the PR
 
   scan:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    name: scan (${{ matrix.target.category }})
     strategy:
       fail-fast: false
       matrix:
-        tag: [latest, gpu, sandbox, gpu-sandbox]   # CPU, GPU, and the two AI Sandbox variants (sandbox/)
+        # One entry per published image.
+        #   image       the reference to scan
+        #   category    SARIF category on the Security tab. Alerts are tracked
+        #               per category: do not rename an existing one.
+        #   required    a missing image fails the job (only :latest, which CI
+        #               pushes); the others are pushed by hand and are skipped
+        #               with a warning until they exist
+        #   tag_target  the Oubliette images have no moving tag, so `image` is
+        #               the repository and the tag is read from this target of
+        #               oubliette/Makefile. The scan then follows image_rev
+        #               instead of a tag written here going stale.
+        target:
+          - image: harbor.cyverse.org/vice/mesa-kasm:latest          # CPU
+            category: trivy-latest
+            required: true
+          - image: harbor.cyverse.org/vice/mesa-kasm:gpu             # GPU
+            category: trivy-gpu
+          - image: harbor.cyverse.org/vice/mesa-kasm:sandbox         # AI Sandbox (sandbox/)
+            category: trivy-sandbox
+          - image: harbor.cyverse.org/vice/mesa-kasm:gpu-sandbox
+            category: trivy-gpu-sandbox
+          - image: harbor.cyverse.org/vice/mesa-kasm-oubliette       # Oubliette, user variant
+            tag_target: print-tag
+            category: trivy-oubliette
+          - image: harbor.cyverse.org/vice/mesa-kasm-oubliette       # Oubliette, agent variant
+            tag_target: print-tag-agent
+            category: trivy-oubliette-agent
     steps:
-      - uses: actions/checkout@v5  # needed so .trivyignore is honored
+      - uses: actions/checkout@v5  # needed so .trivyignore is honored, and for oubliette/Makefile
+      # Accepts `1.0.0-1` or `repo:1.0.0-1` from the Makefile target
+      - name: Resolve the image reference
+        id: ref
+        env:
+          IMAGE: ${{ matrix.target.image }}
+          TAG_TARGET: ${{ matrix.target.tag_target }}
+        run: |
+          if [ -z "$TAG_TARGET" ]; then
+            echo "ref=${IMAGE}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          out=$(make -s --no-print-directory -C oubliette "$TAG_TARGET")
+          tag="${out##*:}"
+          if ! printf '%s' "$tag" | grep -Eqx '[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}'; then
+            echo "::error::make -C oubliette ${TAG_TARGET} printed '${out}', which is not an image tag"
+            exit 1
+          fi
+          echo "ref=${IMAGE}:${tag}" >> "$GITHUB_OUTPUT"
       - name: Log in to Harbor
         uses: docker/login-action@v3
         with:
           registry: harbor.cyverse.org
           username: ${{ secrets.HARBOR_USERNAME }}
           password: ${{ secrets.HARBOR_PASSWORD }}
-      # :gpu, :sandbox and :gpu-sandbox are pushed by hand (make push-gpu /
-      # push-sandbox) or by the manual workflows; until they exist, skip their
-      # scan with a warning instead of failing weekly. A missing :latest still
-      # fails the job.
+      # :gpu, :sandbox, :gpu-sandbox and the Oubliette tags are pushed by hand
+      # (make push-gpu / push-sandbox, make -C oubliette push / push-agent) or by
+      # the manual workflows; until they exist, skip their scan with a warning
+      # instead of failing weekly. A missing :latest still fails the job. After
+      # an image_rev bump the new Oubliette tag is skipped the same way until it
+      # is pushed.
       - name: Check the image is published
         id: published
         env:
-          IMAGE: harbor.cyverse.org/vice/mesa-kasm:${{ matrix.tag }}
-          TAG: ${{ matrix.tag }}
+          IMAGE: ${{ steps.ref.outputs.ref }}
+          REQUIRED: ${{ matrix.target.required }}
         run: |
           if docker buildx imagetools inspect "$IMAGE" >/dev/null; then
             echo "found=true" >> "$GITHUB_OUTPUT"
-          elif [ "$TAG" != latest ]; then
-            echo "::warning::$IMAGE is not published yet (make push-gpu / push-sandbox); skipping its scan"
+          elif [ "$REQUIRED" != true ]; then
+            echo "::warning::$IMAGE is not published yet (make push-gpu / push-sandbox, make -C oubliette push / push-agent); skipping its scan"
             echo "found=false" >> "$GITHUB_OUTPUT"
           else
             exit 1
           fi
-      # trivy unpacks the image locally; the :gpu variant (~23 GB) needs more
-      # than the runner's default free disk
+      # trivy unpacks the image locally; the :gpu variant (~23 GB) and the
+      # Oubliette agent image (GPU base plus a baked model) need more than the
+      # runner's default free disk
       - name: Free disk space
         if: steps.published.outputs.found == 'true'
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -85,7 +141,7 @@ jobs:
         if: steps.published.outputs.found == 'true'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0; SHA-pinned: tags were rewritten in the 2026-03 trivy-action compromise
         with:
-          image-ref: harbor.cyverse.org/vice/mesa-kasm:${{ matrix.tag }}
+          image-ref: ${{ steps.ref.outputs.ref }}
           format: sarif
           output: trivy-results.sarif
           severity: HIGH,CRITICAL
@@ -98,4 +154,4 @@ jobs:
         if: always() && steps.published.outputs.found == 'true'
         with:
           sarif_file: trivy-results.sarif
-          category: trivy-${{ matrix.tag }}
+          category: ${{ matrix.target.category }}

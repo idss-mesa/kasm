@@ -1,0 +1,210 @@
+name: harbor-oubliette
+
+# KASM Ubuntu Oubliette, USER variant only (oubliette/Dockerfile on the published
+# CPU image, at the digest pinned in oubliette/Makefile): build, run oubliette/test-oubliette.sh on the
+# built image, and push only if the tests pass. Manual.
+#
+# The tag is `make -C oubliette print-tag` (<version>-<image_rev>). A tag is
+# never pushed twice: the job stops if it is already on Harbor, so bump
+# image_rev in oubliette/Makefile (and the two tag fields in
+# oubliette/de/tool-user.json) for every rebuild.
+#
+# The AGENT variant is not built here. It is the GPU base (~23 GB) plus a baked
+# model (~7 GB), and its tests need a GPU: build, test and push it from the GPU
+# build host with `make -C oubliette build-agent test-agent push-agent`, as :gpu
+# and grime_ai are.
+#
+# Third-party actions are pinned to commits (the tag is in the comment): this job
+# holds the Harbor credentials. Update a pin by resolving the new tag to its
+# commit, not by switching back to a tag.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# two runs must not race for the same tag
+concurrency:
+  group: harbor-oubliette
+  cancel-in-progress: false
+
+env:
+  REPO: harbor.cyverse.org/vice/mesa-kasm-oubliette
+  BASE_REPO: harbor.cyverse.org/vice/mesa-kasm
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # The CPU base is ~13 GB compressed layers / ~18 GB unpacked, and the image
+      # is loaded into the runner's docker store to be tested
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be  # v1.3.1
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      # No docker/setup-buildx-action on purpose: the runner's default builder
+      # (docker driver) builds straight into the docker store, where the test
+      # needs the image. A docker-container builder plus `load` would store it
+      # twice.
+
+      # The tag comes from oubliette/Makefile, the one place the version and
+      # image revision are written. print-tag prints the full reference
+      # (`repo:1.0.0-1`); a bare tag is accepted too.
+      - name: Resolve the image tag
+        id: tag
+        run: |
+          out=$(make -s --no-print-directory -C oubliette print-tag)
+          tag="${out##*:}"
+          if ! printf '%s' "$tag" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+-[0-9]+'; then
+            echo "::error::make -C oubliette print-tag printed '${out}', expected <version>-<image_rev> such as 1.0.0-1"
+            exit 1
+          fi
+          if [ "$out" != "$tag" ] && [ "$out" != "${REPO}:${tag}" ]; then
+            echo "::error::make -C oubliette print-tag printed '${out}', this workflow pushes to ${REPO}"
+            exit 1
+          fi
+          max_session=$(make -s --no-print-directory -C oubliette print-max-session)
+          if ! printf '%s' "$max_session" | grep -Eqx '[1-9][0-9]{1,8}'; then
+            echo "::error::make -C oubliette print-max-session printed '${max_session}', expected seconds"
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${tag%-*}" >> "$GITHUB_OUTPUT"
+          echo "image=${REPO}:${tag}" >> "$GITHUB_OUTPUT"
+          echo "max_session=${max_session}" >> "$GITHUB_OUTPUT"
+
+      # The DE tool version is the image tag. Stop here if the spec was not
+      # bumped with image_rev, so no image is pushed that no tool points at.
+      - name: Check the DE tool spec names this tag
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          spec_version=$(jq -r '.version' oubliette/de/tool-user.json)
+          spec_tag=$(jq -r '.container.image.tag' oubliette/de/tool-user.json)
+          if [ "$spec_version" != "$TAG" ] || [ "$spec_tag" != "$TAG" ]; then
+            echo "::error::oubliette/de/tool-user.json has version '${spec_version}' and image tag '${spec_tag}', the Makefile says '${TAG}'. Bump them together."
+            exit 1
+          fi
+
+      # The base is the digest pinned in oubliette/Makefile (base_user), the same
+      # one `make -C oubliette build` uses, so a tag means the same base wherever
+      # it was built. The image records it (label org.cyverse.mesa.oubliette.base,
+      # /etc/oubliette/release, the session_start audit line). When
+      # mesa-kasm:latest has moved on, say so: picking up the new base is an edit
+      # of base_user plus an image_rev bump, not something this job does silently.
+      # This step also proves the registry answers before the next one relies on
+      # a "not found" from it.
+      - name: Resolve base image digest
+        id: base
+        run: |
+          ref=$(make -s --no-print-directory -C oubliette print-base)
+          if ! printf '%s' "$ref" | grep -Eqx "${BASE_REPO}@sha256:[0-9a-f]{64}"; then
+            echo "::error::make -C oubliette print-base printed '${ref}', expected ${BASE_REPO}@sha256:<digest>"
+            exit 1
+          fi
+          docker buildx imagetools inspect "$ref" >/dev/null
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          current=$(docker buildx imagetools inspect "${BASE_REPO}:latest" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          if [ "${ref##*@}" != "$current" ]; then
+            echo "::warning::mesa-kasm:latest is now ${current}; this build uses the pinned ${ref##*@}. To take the new base, update base_user in oubliette/Makefile and bump image_rev."
+          fi
+
+      # Tags are immutable by rule (nothing on Harbor enforces it yet, see
+      # oubliette/PLATFORM.md). Only a clear "not found" lets the job go on: any
+      # other failure (auth, network) stops it, so an outage cannot be mistaken
+      # for a free tag. Read anonymously, like the base: if the project ever
+      # stops being public this fails closed.
+      - name: Refuse a tag that is already on Harbor
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          if msg=$(docker buildx imagetools inspect "$IMAGE" 2>&1 >/dev/null); then
+            echo "::error::${IMAGE} is already on Harbor. A pushed tag is never overwritten: bump image_rev in oubliette/Makefile and the tag in oubliette/de/tool-user.json."
+            exit 1
+          fi
+          if printf '%s' "$msg" | grep -qi 'not found'; then
+            echo "${IMAGE} is not on Harbor yet"
+          else
+            echo "::error::could not tell whether ${IMAGE} exists: ${msg}"
+            exit 1
+          fi
+
+      # Paths are relative to the repository root. The `sandbox` named context
+      # supplies sandbox/mesa-sandbox-lockdown.sh unmodified, as
+      # `make -C oubliette build` does with --build-context sandbox=../sandbox.
+      # The build args mirror that target: keep the two lists the same. Tag,
+      # base and session limit are all read from the Makefile above.
+      - name: Build (user variant)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
+        with:
+          context: oubliette
+          file: oubliette/Dockerfile
+          build-contexts: |
+            sandbox=sandbox
+          platforms: linux/amd64
+          load: true
+          push: false
+          build-args: |
+            BASE_IMAGE=${{ steps.base.outputs.ref }}
+            OUBLIETTE_VARIANT=user
+            OUBLIETTE_VERSION=${{ steps.tag.outputs.version }}
+            OUBLIETTE_TAG=${{ steps.tag.outputs.tag }}
+            OUBLIETTE_MAX_SESSION=${{ steps.tag.outputs.max_session }}
+          tags: ${{ steps.tag.outputs.image }}
+
+      - name: Test the built image
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: bash oubliette/test-oubliette.sh "$IMAGE" user
+
+      # Logged in only now. Everything above (the build, which runs the image's
+      # own build steps, and the test, which runs the image) reads Harbor
+      # anonymously: the vice project is public. The credentials are on the
+      # runner for the push and nothing else.
+      - name: Login to Harbor
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
+        with:
+          registry: harbor.cyverse.org
+          username: ${{ secrets.HARBOR_USERNAME }}
+          password: ${{ secrets.HARBOR_PASSWORD }}
+
+      # Checked again right before the push: the build and test take a while.
+      # Same rule as the first check: only "not found" lets the push go on.
+      - name: Push
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          if msg=$(docker buildx imagetools inspect "$IMAGE" 2>&1 >/dev/null); then
+            echo "::error::${IMAGE} appeared on Harbor during this run; not overwriting it"
+            exit 1
+          fi
+          if ! printf '%s' "$msg" | grep -qi 'not found'; then
+            echo "::error::could not tell whether ${IMAGE} exists, not pushing: ${msg}"
+            exit 1
+          fi
+          docker push "$IMAGE"
+
+      - name: Image digest
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+          BASE_REF: ${{ steps.base.outputs.ref }}
+        run: |
+          digest=$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          echo "${IMAGE}@${digest} (base ${BASE_REF}, commit ${GITHUB_SHA})"
+          {
+            echo "### ${IMAGE}"
+            echo "- digest: \`${digest}\`"
+            echo "- base: \`${BASE_REF}\`"
+            echo "- commit: \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

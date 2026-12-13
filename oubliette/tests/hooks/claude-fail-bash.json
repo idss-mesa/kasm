@@ -1,0 +1,14 @@
+{
+  "session_id": "0f0f0f0f-test",
+  "transcript_path": "/home/kasm-user/.claude/projects/test/session.jsonl",
+  "cwd": "/home/kasm-user/workspace",
+  "permission_mode": "default",
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "Bash",
+  "tool_use_id": "@ID@",
+  "tool_input": {
+    "command": "grep -c diagnosis /home/kasm-user/workspace/missing-@ID@.csv"
+  },
+  "error": "Exit code 2\ngrep: @SECRET@: No such file or directory",
+  "is_interrupt": false
+}

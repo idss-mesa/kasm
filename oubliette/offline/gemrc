@@ -1,0 +1,6 @@
+# /etc/gemrc — KASM Ubuntu Oubliette: RubyGems has no remote source.
+# Installed by remove-apps.sh. Deterrence only: ~/.gemrc or --source override it.
+---
+:sources:
+- http://127.0.0.1:9/
+:update_sources: false

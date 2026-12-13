@@ -252,8 +252,14 @@ gpu/                            NVIDIA GPU variant (:gpu), layered FROM the CPU 
   de-tool.json                  DE admin tool-import body for mesa-kasm-gpu
 grime_ai/                       Grime AI Ubuntu Desktop: GRIME-AI on :latest / :gpu, published as
                                 vice/mesa-kasm-grime-ai (own Makefile, tests, DE specs; see grime_ai/README.md)
+oubliette/                      KASM Ubuntu Oubliette: monitored, locked-down desktop for protected data, on
+                                :latest (user) and :gpu (agent, local model only), published as
+                                vice/mesa-kasm-oubliette (own Makefile, tests, DE specs; see oubliette/README.md
+                                and oubliette/PLATFORM.md)
 Makefile                        local build/push/run (+ pull-base / build-gpu / test-gpu / push-gpu / run-gpu)
-.github/workflows/              harbor.yml (build+push), harbor-gpu.yml (manual GPU build+push), security.yml (hadolint + trivy)
+.github/workflows/              harbor.yml (build+push), harbor-gpu.yml (manual GPU build+push), harbor-sandbox.yml
+                                (manual sandbox build+push), harbor-oubliette.yml (manual Oubliette user image:
+                                build, test, push), security.yml (hadolint + trivy)
 ```
 
 ## Resources
@@ -291,3 +297,17 @@ make build-gpu-sandbox test-gpu-sandbox push-gpu-sandbox # :gpu-sandbox  <- :gpu
 is found, or if the app does not answer. `harbor-sandbox.yml` is the manual
 GitHub workflow equivalent. Register each sandbox tag as its own DE tool
 (same spec as the base tool).
+
+## KASM Ubuntu Oubliette (`oubliette/`)
+
+A monitored, locked-down desktop for work with protected data such as PHI, layered on this desktop: `harbor.cyverse.org/vice/mesa-kasm-oubliette:1.0.0-1` (user, on `:latest`, no AI agents) and `:1.0.0-1-agent` (agent, on `:gpu`: Claude Code, Codex and OpenCode on one model baked into the image and served on loopback only). Both run the AI Sandbox lockdown above, switch off the clipboard and file transfer through the viewer, watermark the screen with the CyVerse username, and reset the session after 8 hours. Both print an audit record on the analysis log, next to the metrics beacon: `MESA_AUDIT v1 {...}` lines for session start and stop, viewer connections, commands and agent tool calls. DE apps **KASM Ubuntu Oubliette** and **KASM Ubuntu Oubliette (Agent)**: not registered yet; they are meant to stay private and be shared with a CyVerse team.
+
+The images deter, attribute and record. They do not contain data: an image cannot decide who reads a Data Store collection, block network egress from the pod, or keep a log its user cannot touch. What CyVerse has to configure before this is an enclave is in [oubliette/PLATFORM.md](oubliette/PLATFORM.md). Using these images is not by itself HIPAA compliance.
+
+```bash
+make -C oubliette pull-base
+make -C oubliette build test push                    # user image (no GPU needed)
+GPU=0 make -C oubliette build-agent test-agent push-agent   # agent image, on the GPU build host
+```
+
+Tags are `<version>-<image_rev>` and are never overwritten (`push` refuses an existing tag), the base images are pinned by digest, and there is no moving tag. [`harbor-oubliette.yml`](.github/workflows/harbor-oubliette.yml) is the manual workflow for the user image: build, test, then push. The agent image is built, tested and pushed from the GPU build host. Controls and their limits, the audit record format, the agent setup and DE registration: [oubliette/README.md](oubliette/README.md).

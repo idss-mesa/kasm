@@ -1,0 +1,27 @@
+{
+  "name": "mesa-kasm-oubliette",
+  "version": "1.0.0-1",
+  "description": "KASM Ubuntu Oubliette: a monitored Ubuntu 24.04 XFCE desktop in the browser (KasmVNC) for work with sensitive data. No sudo; clipboard and file transfer through the viewer are off; the screen is watermarked with the CyVerse username; commands are logged to the analysis log; the session resets after 8 hours. Python data-science stack and CyVerse Data Store tools; no browsers, mail, chat or AI agents. The image gives deterrence and an audit record, not containment: https://github.com/idss-mesa/kasm/tree/main/oubliette",
+  "attribution": "CyVerse MESA (https://github.com/idss-mesa/kasm), on the Kasm Technologies Ubuntu desktop image and KasmVNC",
+  "type": "interactive",
+  "interactive": true,
+  "restricted": true,
+  "time_limit_seconds": 28800,
+  "container": {
+    "image": {"name": "harbor.cyverse.org/vice/mesa-kasm-oubliette", "tag": "1.0.0-1"},
+    "network_mode": "bridge",
+    "working_directory": "/home/kasm-user/data-store",
+    "uid": 1000,
+    "skip_tmp_mount": true,
+    "max_cpu_cores": 8,
+    "min_memory_limit": 4294967296,
+    "memory_limit": 17179869184,
+    "container_ports": [{"container_port": 6901}],
+    "interactive_apps": {
+      "name": "cas-proxy",
+      "image": "discoenv/cas-proxy",
+      "cas_url": "https://olson.cyverse.org/cas",
+      "cas_validate": "validate"
+    }
+  }
+}
