@@ -34,10 +34,13 @@ the record is evidence, not proof. Command lines can contain PHI. Commands in
 the first STARTUP_QUIET seconds (the desktop starting) are counted, not listed.
 """
 import argparse
+import errno
+import hashlib
 import json
 import os
 import re
 import signal
+import stat
 import sys
 import time
 
@@ -52,9 +55,13 @@ MAX_LINE = 3900           # bytes per emitted line: one atomic pipe write
 POLL = 0.5
 READ_BUDGET = 8 << 20     # bytes taken from one file per cycle
 SPILL_MAX = 200 << 20     # bytes of rate-limited records the copy takes; then the log again
+SPILL_BATCH = 256           # rate-limited records held in memory before commit and write
 
-EXEC_RE = re.compile(
-    r"^OUB1 (\d+\.\d+) pid=(\d+) ppid=(\d+) sid=(\d+) tty=(\S*) exe=(.*?) cwd=(.*?) cmd=(.*)$", re.S)
+# The three open-ended fields that follow (exe, cwd, cmd) are split by hand in
+# on_exec(): as one pattern they take quadratic time on a crafted line, and the
+# session user can write to the spool.
+EXEC_HEAD = re.compile(r"OUB1 (\d+\.\d+) pid=(\d+) ppid=(\d+) sid=(\d+) tty=(\S*) exe=")
+XVNC_LINE = 4096          # characters of an Xvnc log line that are looked at
 BASH_RE = re.compile(r"^OUB2 (\d+(?:\.\d+)?) kind=([ci]) pid=(\d+) ppid=(\d+) cmd=(.*)$", re.S)
 CONN_RE = re.compile(r"\[PRIO\] Connections: (accepted|closed): (\S+)(?: \((.*)\))?\s*$")
 DLP_RE = re.compile(r"DLP: (.*)$")
@@ -172,6 +179,18 @@ class Forwarder:
         self.on_log = 0             # ... that went to the container log after all
         self.unrecorded = 0         # ... that could not be written anywhere
         self.spill_bytes = 0
+        # A rate-limited record is normally kept in the copy only, and the
+        # session user can edit that file. So the container log, which they can
+        # add to but not take from, is told first: a running count and SHA-256
+        # over all rate-limited records, written BEFORE the records themselves
+        # (flush_spill). verify-audit.py recomputes it.
+        self.pending = []           # rate-limited records built, not yet committed
+        self.spill_n = 0            # rate-limited records committed since this start
+        self.spill_hash = hashlib.sha256()
+        self.copy_id = None         # (st_dev, st_ino) of the open copy
+        self.copy_size = 0          # the size it must have at least
+        self.copy_checking = False
+        self.copy_odd = 0           # 1: the path is not a plain file, to report; 2: reported
         self.beacon_sid = a.drop_sid if a.drop_sid and a.drop_start else 0
         self.followers = {
             "exec": Follower(os.path.join(a.spool, "exec.log")),
@@ -180,9 +199,23 @@ class Forwarder:
             "xvnc": Follower(a.xvnc_log),
         }
         self.pending_exec = None
+        self.pending_size = 0
+        self.hb = 0
+        self.next_hb = 0.0
+        self.hb_bad = False
+        self.hb_fd = None
+        n = getattr(a, "heartbeat_fd", -1)
+        if n is not None and n >= 0:
+            # PID 1's pipe. Opened again so that O_NONBLOCK is ours alone: a pipe
+            # someone filled must not hold the forwarder.
+            try:
+                self.hb_fd = os.open("/proc/self/fd/%d" % n, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            except OSError:
+                self.hb_fd = None   # no heartbeat reaches PID 1: it ends the session
 
     # ---- output -------------------------------------------------------------
     def emit(self, src, ev, **fields):
+        self.flush_spill()              # nothing overtakes a held record
         data = self.build(src, ev, fields)
         try:
             os.write(1, data)
@@ -219,18 +252,41 @@ class Forwarder:
         return (line + "\n").encode()
 
     def _copy(self, data):
-        """Append to the working-directory copy; False when it could not be written."""
+        """Append to the working-directory copy; returns how many bytes of data went in."""
         if not self.a.copy or time.monotonic() < self.copy_retry:
-            return False
+            return 0
+        done = 0
         try:
             if self.copy_fd is None:
-                self.copy_fd = os.open(self.a.copy, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-            os.write(self.copy_fd, data)
-            return True
-        except OSError:
-            # a full or read-only working directory: leave the copy alone for a
-            # while. Ordinary records are on the container log already, and
-            # rate-limited ones fall back to it (see command())
+                # The session user owns this directory. O_NONBLOCK and the type
+                # check keep a FIFO put in the copy's place from stalling the
+                # forwarder; O_NOFOLLOW keeps it from writing through a link.
+                fd = os.open(self.a.copy, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK
+                             | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    os.close(fd)
+                    raise OSError(errno.ELOOP, "not a regular file")
+                self.copy_fd, self.copy_odd = fd, 0
+                self.copy_id, self.copy_size = (st.st_dev, st.st_ino), st.st_size
+                # a line cut short by an earlier failed write must not swallow this one
+                if st.st_size and os.pread(fd, 1, st.st_size - 1) != b"\n":
+                    self.copy_size += os.write(fd, b"\n")
+            view = memoryview(data)
+            while done < len(data):
+                n = os.write(self.copy_fd, view[done:])
+                if n <= 0:
+                    raise OSError(errno.EIO, "short write")
+                done += n
+                self.copy_size += n
+        except OSError as e:
+            # A full or read-only working directory, or something that is not a
+            # file: leave the copy alone for a while. Ordinary records are on
+            # the container log already, and rate-limited ones fall back to it
+            # (flush_spill).
+            if e.errno in (errno.ELOOP, errno.EISDIR, errno.ENXIO, errno.ENOTDIR,
+                           errno.ENAMETOOLONG) and not self.copy_odd:
+                self.copy_odd = 1
             if self.copy_fd is not None:
                 try:
                     os.close(self.copy_fd)
@@ -238,7 +294,96 @@ class Forwarder:
                     pass
             self.copy_fd = None
             self.copy_retry = time.monotonic() + 30
-            return False
+        return done
+
+    def check_copy(self):
+        """Report a copy that was removed, replaced or cut short, and start a new one.
+
+        Once per cycle. An edit that keeps the file's size is not seen here;
+        the checkpoints on the container log are what shows it afterwards."""
+        if self.copy_checking:
+            return
+        if self.copy_odd == 1:
+            self.copy_odd = 2
+            self.copy_checking = True
+            try:
+                self.emit("audit", "tamper", detail="audit copy is not a regular file")
+            finally:
+                self.copy_checking = False
+        if self.copy_fd is None:
+            return
+        why = None
+        try:
+            st = os.fstat(self.copy_fd)
+            if st.st_nlink == 0:
+                why = "removed"
+            elif st.st_size < self.copy_size:
+                why = "truncated"
+            else:
+                now = os.stat(self.a.copy)
+                if (now.st_dev, now.st_ino) != self.copy_id:
+                    why = "replaced"
+        except OSError:
+            why = "removed"
+        if not why:
+            return
+        try:
+            os.close(self.copy_fd)
+        except OSError:
+            pass
+        self.copy_fd = None
+        self.copy_checking = True
+        try:
+            self.emit("audit", "tamper", detail="audit copy %s" % why)
+        finally:
+            self.copy_checking = False
+
+    def flush_spill(self):
+        """Commit the held rate-limited records, then write them.
+
+        The checkpoint ("spill": how many such records since this forwarder
+        started, and the SHA-256 over exactly those lines, in order) goes on
+        the container log BEFORE the records go anywhere. Whatever happens to
+        the copy afterwards, the log already says how many there are and what
+        they hash to. A forwarder killed in between leaves a checkpoint without
+        its records, which verify-audit.py reports; it cannot leave records in
+        the copy that no checkpoint covers.
+
+        Then the records: to the copy only, which keeps a burst off the
+        container log. When the copy cannot take them (not writable, or
+        spill_max bytes of such records are in it already) the container log
+        gets them after all: a burst cannot be used to run a command
+        unrecorded, at the price of a noisy log in exactly those two cases."""
+        if not self.pending:
+            return
+        batch, self.pending = self.pending, []
+        for data in batch:
+            self.spill_hash.update(data)
+        self.spill_n += len(batch)
+        mark = self.build("audit", "spill", {"n": self.spill_n, "sha256": self.spill_hash.hexdigest()})
+        try:
+            os.write(1, mark)
+        except OSError:
+            pass
+        done = 0
+        if self.spill_bytes < self.a.spill_max:
+            wrote = self._copy(b"".join(batch))
+            for data in batch:                  # whole records only
+                if wrote < len(data):
+                    break
+                wrote -= len(data)
+                done += 1
+                self.spill_bytes += len(data)
+        self.spilled += done
+        for data in batch[done:]:
+            try:
+                os.write(1, data)
+                self.on_log += 1
+            except OSError:
+                self.unrecorded += 1
+                self.counts["unrecorded"] += 1
+        if done:
+            self._copy(mark)                    # the copy shows the checkpoints too
 
     # ---- the beacon's session ------------------------------------------------
     def beacon(self):
@@ -263,7 +408,8 @@ class Forwarder:
             self.startup += 1
             return
         cmd = cmd[:MAX_CMD]
-        key = (src, cmd, fields.get("exe"))
+        # the same command line and program, from the same directory
+        key = (src, cmd, fields.get("exe"), fields.get("cwd"))
         if self.last and self.last[0] == key and now - self.last[1] < 2:
             self.last[2] += 1
             return
@@ -271,28 +417,16 @@ class Forwarder:
         self.tokens = min(BUCKET_SIZE, self.tokens + (now - self.refilled) * BUCKET_RATE)
         self.refilled = now
         if self.tokens < 1:
-            # Over the limit: never dropped. The whole record goes to the
-            # working-directory copy only, which keeps a burst off the container
-            # log. When the copy cannot take it (not writable, or spill_max bytes
-            # of such records are in it already) the container log gets it after
-            # all: a burst cannot be used to run a command unrecorded, at the
-            # price of a noisy log in exactly those two cases.
+            # Over the limit: never dropped. The record is held for a moment
+            # and written by flush_spill(), after its checkpoint.
             name = fields.get("exe") or cmd.split(" ", 1)[0]
             self.suppressed[name] = self.suppressed.get(name, 0) + 1
             self.counts["suppressed"] += 1
             if self.suppressed_since is None:
                 self.suppressed_since = now
-            data = self.build(src, "cmd", dict(fields, pid=pid, cmd=cmd, limited=True))
-            if self.spill_bytes < self.a.spill_max and self._copy(data):
-                self.spill_bytes += len(data)
-                self.spilled += 1
-                return
-            try:
-                os.write(1, data)
-                self.on_log += 1
-            except OSError:
-                self.unrecorded += 1
-                self.counts["unrecorded"] += 1
+            self.pending.append(self.build(src, "cmd", dict(fields, pid=pid, cmd=cmd, limited=True)))
+            if len(self.pending) >= SPILL_BATCH:
+                self.flush_spill()
             return
         self.tokens -= 1
         self.counts["cmd"] += 1
@@ -307,6 +441,7 @@ class Forwarder:
     def flush_suppressed(self, force=False):
         if not self.suppressed:
             return
+        self.flush_spill()              # so the counts below are final
         now = time.monotonic()
         if not force and now - self.suppressed_since < 60:
             return
@@ -320,10 +455,14 @@ class Forwarder:
 
     # ---- inputs ----------------------------------------------------------------
     def on_exec(self, line):
-        m = EXEC_RE.match(line)
+        m = EXEC_HEAD.match(line)
         if not m:
             return
-        _, pid, ppid, sid, tty, exe, cwd, cmd = m.groups()
+        exe, sep1, rest = line[m.end():].partition(" cwd=")
+        cwd, sep2, cmd = rest.partition(" cmd=")
+        if not sep1 or not sep2:
+            return
+        _, pid, ppid, sid, tty = m.groups()
         pid, sid = int(pid), int(sid)
         self.seen[pid] = time.monotonic()
         if sid and sid == self.beacon_sid and self.beacon():
@@ -334,15 +473,20 @@ class Forwarder:
     def exec_lines(self, lines):
         # snoopy does not escape newlines inside an argument: a line that does
         # not start a record continues the previous one
-        for line in lines:
+        for i, line in enumerate(lines):
+            if not i & 255:
+                self.beat()
             if line.startswith("OUB1 "):
                 if self.pending_exec is not None:
-                    self.on_exec(self.pending_exec)
-                self.pending_exec = line
-            elif self.pending_exec is not None:
-                self.pending_exec += "\n" + line
+                    self.on_exec("\n".join(self.pending_exec))
+                self.pending_exec = [line]
+                self.pending_size = len(line)
+            elif self.pending_exec is not None and self.pending_size < 65536:
+                # (a command line is cut at MAX_CMD anyway: no need to keep more)
+                self.pending_exec.append(line)
+                self.pending_size += len(line) + 1
         if self.pending_exec is not None:
-            self.on_exec(self.pending_exec)
+            self.on_exec("\n".join(self.pending_exec))
             self.pending_exec = None
 
     def on_bash(self, line):
@@ -373,6 +517,7 @@ class Forwarder:
         self.emit(rec["src"], "tool", **fields)
 
     def on_xvnc(self, line):
+        line = line[:XVNC_LINE]         # Xvnc's own lines are short; the log is the user's
         m = CONN_RE.search(line)
         if m:
             self.counts["conn"] += 1
@@ -448,11 +593,41 @@ class Forwarder:
         for pid in [p for p, t in self.seen.items() if now - t > 300]:
             del self.seen[pid]
 
+    # ---- heartbeat ------------------------------------------------------------------
+    def beat(self):
+        """The heartbeat for PID 1, when one is due. Also called from inside the
+        line loops: a forwarder working through a backlog has not stalled."""
+        now = time.monotonic()
+        if now < self.next_hb:
+            return
+        self.next_hb = now + HEARTBEAT_EVERY
+        self.beacon()                   # notices a dead beacon within a heartbeat
+        self.hb += 1
+        if self.hb_fd is not None:
+            try:
+                os.write(self.hb_fd, b".")
+            except OSError:
+                pass                    # a full pipe: PID 1 has plenty to read
+            return
+        # Run by hand without --heartbeat-fd (the tests do): a file in the spool.
+        try:
+            fd = os.open(os.path.join(self.a.spool, "heartbeat"),
+                         os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError(errno.ELOOP, "not a regular file")
+                os.write(fd, b"%d\n" % self.hb)
+            finally:
+                os.close(fd)
+            self.hb_bad = False
+        except OSError:
+            if not self.hb_bad:
+                self.hb_bad = True
+                self.emit("audit", "tamper", detail="heartbeat cannot be written")
+
     # ---- main loop ------------------------------------------------------------------
     def run(self):
-        hb_path = os.path.join(self.a.spool, "heartbeat")
-        hb = 0
-        next_hb = next_sweep = 0.0
+        next_sweep = 0.0
         next_state = time.monotonic() + STATE_EVERY
         self.emit("audit", "forwarder_start", pid=os.getpid())
         while True:
@@ -468,7 +643,9 @@ class Forwarder:
                 if name == "exec":
                     handler(lines)
                     continue
-                for line in lines:
+                for i, line in enumerate(lines):
+                    if not i & 255:
+                        self.beat()
                     if not line:
                         continue
                     if name == "bash":
@@ -477,26 +654,20 @@ class Forwarder:
                         self.on_event(line)
                     else:
                         self.on_xvnc(line)
+            self.flush_spill()
+            self.check_copy()
             if now >= next_sweep:
                 self.sweep()
                 next_sweep = now + SWEEP_EVERY
             if self.last and now - self.last[1] >= 2:
                 self.flush_repeat()
             self.flush_suppressed()
-            if now >= next_hb:
-                self.beacon()           # notices a dead beacon within a heartbeat
-                hb += 1
-                try:
-                    fd = os.open(hb_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                    os.write(fd, b"%d\n" % hb)
-                    os.close(fd)
-                except OSError:
-                    pass
-                next_hb = now + HEARTBEAT_EVERY
+            self.beat()
             if now >= next_state:
                 self.flush_suppressed(force=True)
                 self.emit("audit", "session_state", uptime_s=int(now - self.start), **self.counts)
                 next_state = now + STATE_EVERY
+            self.flush_spill()              # also what the sweep just added
             time.sleep(POLL)
 
 
@@ -512,6 +683,9 @@ def main():
     p.add_argument("--drop-start", default="",
                    help="start time of that process (field 22 of /proc/<pid>/stat); "
                         "without it nothing is left out")
+    p.add_argument("--heartbeat-fd", type=int, default=-1,
+                   help="an inherited pipe to write the heartbeat to (PID 1 passes one); "
+                        "without it the heartbeat is the file <spool>/heartbeat")
     p.add_argument("--spill-max", type=int, default=SPILL_MAX,
                    help="bytes of rate-limited records written to the copy only; past that "
                         "they go to the container log (the tests set it low)")

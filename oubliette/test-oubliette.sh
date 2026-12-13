@@ -25,6 +25,8 @@
 #                      device; agent 1g)
 #   OUB_DOCKER_ARGS    extra `docker run` arguments for every container
 #   NAME_PREFIX=<p>    container name prefix (oubliette-test); TMPDIR holds the logs
+#   OUB_VERIFY=image   run verify-audit.py with the image's python3 even when the
+#                      host has one (without a host python3 that is what happens)
 #
 # Sections and what each proves (every line of the summary is one independent check):
 #
@@ -40,10 +42,20 @@
 #             (another start time, the process gone, or no --drop-start: one
 #             beacon_gone line where there was a beacon, and everything
 #             recorded); fed a burst over its rate limit with a copy that
-#             fails every write, one that cannot be opened and one capped by
-#             --spill-max, it records every command (on stdout where the copy
-#             cannot take it, marked limited), leaves no gap in seq, and its
-#             `suppressed` summary adds up (n = in_copy + on_log, unrecorded 0);
+#             fails every write (a full filesystem), one that cannot be opened,
+#             one that is a FIFO nobody reads and one capped by --spill-max, it
+#             records every command (on stdout where the copy cannot take it,
+#             marked limited), leaves no gap in seq, and its `suppressed`
+#             summary adds up (n = in_copy + on_log, unrecorded 0); in each
+#             case `spill` checkpoints on stdout count every record over the
+#             limit and verify-audit.py accepts the output with the copy (an
+#             empty file where there is none); nodir and the FIFO give one
+#             tamper line each ("audit copy is not a regular file"), full none;
+#             the FIFO does not hold the forwarder up (its heartbeat goes on);
+#             killed with SIGKILL in the middle of 200000 commands, it leaves
+#             no more records over the limit than its last checkpoint counts,
+#             and verify-audit.py objects when the copy's last three are
+#             removed (checkpoints are written before the records they cover);
 #             no shell script still calls curl or wget
 #   refusal   a missing or malformed IPLANT_USER / IPLANT_EXECUTION_ID ends the
 #             container with exit code 64 and a `refusal` MESA_AUDIT line of the
@@ -62,6 +74,12 @@
 #             hostname mapped to loopback, or KasmVNC's vncserver will not start)
 #             answers, probed from inside, without a STUN lookup, and an empty
 #             execution id becomes "local". Last: `docker stop` leaves session_stop
+#             on the log and in the working-directory copy, and no tamper line
+#             (an honest stop is not a copy that "blocks on open"); a desktop
+#             whose ~/data-store is a host directory is restarted in place
+#             twice: each start says restart "true", its beacon reports again,
+#             no beacon_gone and no tamper line, and verify-audit.py accepts
+#             the whole log (three forwarder runs) with the copy on the volume
 #   hostile   VNC_RESOLUTION='1280x720 -AcceptCutText 1', KASM_VNC_PATH, LD_PRELOAD,
 #             VNCOPTIONS, KASM_SVC_*, OLLAMA_*, BASH_ENV, PATH, MESA_METRICS_DISABLE
 #             at launch, and separately a permissive ~/.vnc/kasmvnc.yaml planted
@@ -80,27 +98,53 @@
 #             a program at a 3800-character path and one in a 1450-byte CJK
 #             directory (records that overflow a log line unless shortened);
 #             every MESA_AUDIT line is one JSON object, also for those two and
-#             for a command with quotes, a tab and a newline. In a desktop of
+#             for a command with quotes, a tab and a newline; forty crafted
+#             60 KB exec.log lines do not stall the forwarder (a marker after
+#             them is recorded and the session lives on); /bin/cat f run
+#             in three directories and once more in the last gives a cmd record
+#             per directory and one cmd_repeat (a repeat is the same command in
+#             the same directory). In a desktop of
 #             its own, FLOOD_N distinct commands in one burst and then one more:
 #             the `suppressed` summary accounts for every command kept off the
 #             container log (in_copy equals n, on_log 0, unrecorded 0), each command of
 #             the burst has a record in ~/data-store/.oubliette/audit.log, those
 #             over the limit marked limited and absent from the container log,
-#             and every line of that copy is one JSON object
+#             and every line of that copy is one JSON object. The last `spill`
+#             checkpoint on the container log counts exactly those limited
+#             records, and verify-audit.py (the repository's, on the host) exits
+#             0 on the saved log and copy, and 1 on the copy with one limited
+#             record deleted, with one edited in place, with all removed, with
+#             its tail cut off before the fifth-last, and with a line of 100000
+#             audit markers (bounded, not appreciably slower); and 1 on the
+#             untouched copy against the log without its spill lines
 #   idle      an untouched session adds at most IDLE_MAX MESA_AUDIT lines in
 #             IDLE_WINDOW s (which holds only while the beacon's own commands
 #             are left out) and has no beacon_gone line
 #   tamper    one container each: permissive ~/.vnc/kasmvnc.yaml then kill Xvnc;
 #             kill -9 the forwarder; kill -STOP the forwarder (each must end the
 #             container non-zero with a session_stop line, no restart);
-#             the heartbeat file replaced by a directory while the forwarder
-#             runs on (reason audit_forwarder_stalled, within STALL_WAIT);
+#             PID 1's heartbeat pipe drained so no beat reaches it: the session
+#             ends, reason audit_forwarder_stalled; a write lease on a file at
+#             the audit copy's path and on a heartbeat file, then the desktop
+#             restarted and the forwarder killed: PID 1 is not frozen, the init
+#             tamper line "audit copy blocks on open" appears and the session
+#             ends within 20 s with reason audit_forwarder_exited; the audit
+#             copy replaced by a FIFO, the desktop restarted so that PID 1
+#             writes a line, the forwarder killed: tamper lines "audit copy
+#             removed" and "audit copy is not a regular file", desktop_restart,
+#             and the session ends within 20 s with reason audit_forwarder_exited;
+#             PID 1's timer pipe flooded through /proc/1/fd during a desktop
+#             restart does not fake a blocked copy (desktop_restart reaches the
+#             log and the copy, no "audit copy blocks on open");
 #             Xvnc DLP lines appended to the Xvnc log: a refused paste becomes
 #             clipboard_refused and the session goes on, a completed transfer
 #             becomes policy_violation and ends it (reason policy_violation);
 #             the forwarder's --drop-sid and --drop-start are the metrics
 #             beacon's pid and start time, and killing the beacon gives one
-#             beacon_gone line while the session goes on;
+#             beacon_gone line while the session goes on; in that desktop the
+#             audit copy is removed, replaced, truncated and rewritten by
+#             sed -i: each gives a `tamper` line saying which, the forwarder
+#             starts a new copy, the session goes on;
 #             vncconfig cannot switch the clipboard back on; killing the window
 #             manager restarts the desktop, not the session;
 #             OUBLIETTE_MAX_SESSION=45 ends the session with reason max_session
@@ -165,9 +209,10 @@ LOGDIR=$(mktemp -d "${TMPDIR:-/tmp}/oubliette-test.XXXXXX")
 for tool in docker curl; do
     command -v "$tool" >/dev/null 2>&1 || { echo "$tool is needed on the host" >&2; exit 2; }
 done
-for f in http-probe.py listeners.py check-event.py check-flood.py check-spill.py agent-configs.py permissive-kasmvnc.yaml; do
+for f in http-probe.py listeners.py check-event.py check-flood.py check-spill.py check-commit.py lease-hold.py pipe-flood.py agent-configs.py permissive-kasmvnc.yaml; do
     [ -r "$TESTS/$f" ] || { echo "missing helper $TESTS/$f" >&2; exit 2; }
 done
+[ -r "$HERE/verify-audit.py" ] || { echo "missing $HERE/verify-audit.py (the audit-copy verifier the tests run)" >&2; exit 2; }
 
 CONTAINERS=()
 IDLE_PID=
@@ -205,6 +250,8 @@ audit_lines() { logs "$1" | grep -a '^MESA_AUDIT v1 {'; }
 # the MESA_AUDIT lines of one event; JSON written by bash (no spaces) or by Python
 audit_ev() { audit_lines "$1" | grep -aE "\"ev\" *: *\"$2\""; }
 field() { sed -nE "s/.*\"$1\" *: *\"([^\"]*)\".*/\1/p" | head -1; }   # a string field of one audit line
+# a number field of one audit line; the first one of that name ("top" has an "n" per program too)
+num() { grep -aoE "\"$1\" *: *[0-9]+" | head -1 | grep -oE '[0-9]+$'; }
 
 # A desktop started the way VICE starts it: uid 1000, the image's own entrypoint,
 # never --rm (the exit code and the log are read after it ends).
@@ -291,6 +338,24 @@ argv_same() { # clean-file other-file -> 0 and a note when equivalent; else the 
 beacons() {
     docker top "$1" -eo uid,pid,ppid,args | awk 'NR > 1 && $4 == "/bin/sh" && $5 == "/usr/local/bin/mesa-metrics.sh" {
         u[$2] = $1; pp[$2] = $3 } END { for (k in pp) if (!(pp[k] in pp)) print u[k], k }'
+}
+
+# ---- verify-audit.py ----------------------------------------------------------------
+# The repository's verifier on a saved container log and a saved audit copy (two
+# files of one directory): its exit status, its output in the third file. With the
+# host's python3; without one (or with OUB_VERIFY=image), with the image's, in a
+# throwaway container without network, as the host user: the directory is the
+# test's own, which nobody else can enter.
+VSEQ=0
+verify_audit() { # log copy output-file
+    if [ "${OUB_VERIFY-}" != image ] && command -v python3 >/dev/null 2>&1; then
+        python3 -I "$HERE/verify-audit.py" --log "$1" --copy "$2" > "$3" 2>&1
+    else
+        local c; VSEQ=$((VSEQ + 1)); c="$PFX-verify-$VSEQ"; CONTAINERS+=("$c")
+        docker run --rm -i --name "$c" --network none --user "$(id -u):$(id -g)" -v "$(dirname "$1"):/oub-verify:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE" -I - --log "/oub-verify/$(basename "$1")" --copy "/oub-verify/$(basename "$2")" \
+            < "$HERE/verify-audit.py" > "$3" 2>&1
+    fi
 }
 
 # ---- audit markers ----------------------------------------------------------------
@@ -642,14 +707,21 @@ n=$(grep -c '"ev":"beacon_gone"' "$t/right/out")
 [ "$n" = 1 ] || { echo "$n beacon_gone lines, expected 1"; exit 76; }
 echo "sid $P with its start time: left out, no beacon_gone; with another start time, or after the process ended: one beacon_gone, then recorded; without --drop-start: recorded"
 EOF
-# The shipped forwarder again, three times on scratch spools, each fed the same
-# burst of more commands than the rate limit lets through at once. A record over
-# the limit belongs in the working-directory copy; where the copy cannot take it
-# (every write fails, it cannot be opened, or --spill-max bytes are in it) the
-# record must be on stdout, the container log, instead: never nowhere. The check
-# waits for the summary each forwarder prints 60 s after it first held a record
-# back. tests/check-spill.py reads the three results (it travels in the script).
-static_check "static forwarder never drops a rate-limited record (copy full, unwritable, capped)" -e OUB_N=340 < <(
+# The shipped forwarder again, four times on scratch spools, each fed the same
+# burst of more commands than the rate limit lets through at once, in two parts
+# two seconds apart. A record over the limit belongs in the working-directory
+# copy; where the copy cannot take it (no write succeeds, it cannot be opened, it
+# is not a regular file, or --spill-max bytes are in it) the record must be on
+# stdout, the container log, instead: never nowhere. The copy that is a FIFO
+# nobody reads must not hold the forwarder up either: an ordinary open of it
+# would wait for ever. The check waits for the summary each forwarder prints
+# 60 s after it first held a record back. Every record over the limit, in
+# whichever place, is counted and hashed by `spill` checkpoints on stdout, and
+# the repository's verify-audit.py must accept each stdout with its copy (an
+# empty file where no copy can exist). tests/check-spill.py reads the four
+# results (both scripts travel in the script: nothing of the test is in the image).
+static_check "static forwarder never drops a rate-limited record (copy full, unwritable, a FIFO, capped)" \
+    -e OUB_N=340 --tmpfs /oub-full:rw,size=64k,mode=1777 < <(
     cat <<'EOF'
 set -u
 f=/opt/oubliette/bin/oubliette-audit
@@ -659,33 +731,104 @@ run() { # name [forwarder arguments]
     mkdir "$d" && : > "$d/exec.log" && : > "$d/bash.log" && : > "$d/events.log" && : > "$d/x" || return 1
     /usr/bin/python3 -I "$f" --user u --exec-id e --spool "$d" --xvnc-log "$d/x" "$@" > "$d/out" 2> "$d/err" &
 }
-: > "$t/file"; cap=3000
-run full --copy /dev/full && run nodir --copy "$t/file/x/audit.log" && run capped --copy "$t/capped/copy.log" --spill-max "$cap" || exit 62
+# a filesystem without a free byte: a file can be made there, and nothing written to it
+cat /dev/zero > /oub-full/filler 2>/dev/null
+if printf x 2>/dev/null >> /oub-full/probe && [ -s /oub-full/probe ]; then
+    echo "the scratch filesystem /oub-full still takes data: a copy that fails every write cannot be made"; exit 77
+fi
+rm -f /oub-full/probe
+: > "$t/file"; : > "$t/empty"; cap=1000
+mkfifo "$t/pipe" || exit 62
+run full --copy /oub-full/audit.log && run nodir --copy "$t/file/audit.log" && run fifo --copy "$t/pipe" \
+    && run capped --copy "$t/capped/copy.log" --spill-max "$cap" || exit 62
 echo "$cap" > "$t/capped/cap"
 sleep 2
-for d in full nodir capped; do
+for d in full nodir fifo capped; do
     [ ! -s "$t/$d/err" ] || { echo "the forwarder does not run with these arguments ($d): $(tail -n 1 "$t/$d/err" | cut -c1-200)"; exit 63; }
 done
-# commands of the first 15 s are counted, not listed: wait for the three summaries
+# commands of the first 15 s are counted, not listed: wait for the four summaries
 n=0
 for i in {1..80}; do
     n=$(cat "$t"/*/out | grep -c '"ev":"startup_summary"')
-    [ "$n" -ge 3 ] && break
+    [ "$n" -ge 4 ] && break
     sleep 0.5
 done
-[ "$n" -ge 3 ] || { echo "only $n of 3 forwarders reported startup_summary within 40 s"; exit 64; }
-burst=$(for ((i = 1; i <= OUB_N; i++)); do
-    printf 'OUB1 %s.000 pid=%d ppid=1 sid=999000 tty=(none) exe=/bin/date cwd=/ cmd=date +oubf%d\n' "$EPOCHSECONDS" $((900000 + i)) "$i"; done)
-for d in full nodir capped; do printf '%s\n' "$burst" >> "$t/$d/exec.log"; done
+[ "$n" -ge 4 ] || { echo "only $n of 4 forwarders reported startup_summary within 40 s (a copy that is a FIFO must not hold one up)"; exit 64; }
+# Records over the limit are written a batch at a time, and --spill-max is looked
+# at per batch. The first part of the burst puts its 20 into the capped copy and
+# past the cap; the 20 of the second part must then fall back to stdout.
+part() { # first last
+    local i burst
+    burst=$(for ((i = $1; i <= $2; i++)); do
+        printf 'OUB1 %s.000 pid=%d ppid=1 sid=999000 tty=(none) exe=/bin/date cwd=/ cmd=date +oubf%d\n' "$EPOCHSECONDS" $((900000 + i)) "$i"; done)
+    for d in full nodir fifo capped; do printf '%s\n' "$burst" >> "$t/$d/exec.log"; done
+}
+part 1 $((OUB_N - 20)); sleep 2; part $((OUB_N - 19)) "$OUB_N"
 n=0
 for i in {1..30}; do
     sleep 3
     n=$(cat "$t"/*/out | grep -c '"ev":"suppressed"')
-    [ "$n" -ge 3 ] && break
+    [ "$n" -ge 4 ] && break
+done
+# the forwarder whose copy is a FIFO is still going round: its heartbeat changes
+h1=$(cat "$t/fifo/heartbeat" 2>/dev/null); sleep 5; h2=$(cat "$t/fifo/heartbeat" 2>/dev/null)
+[ -n "$h2" ] && [ "$h1" != "$h2" ] || { echo "the forwarder whose copy is a FIFO stopped writing its heartbeat ('$h1', and 5 s later '$h2'): it is stuck"; exit 65; }
+EOF
+    echo "cat > \"\$t/verify-audit.py\" <<'OUB_VERIFY_END'"; cat "$HERE/verify-audit.py"; printf '\nOUB_VERIFY_END\n'
+    cat <<'EOF'
+for d in full nodir fifo capped; do
+    c=$t/empty; [ "$d" != capped ] || c=$t/capped/copy.log
+    /usr/bin/python3 -I "$t/verify-audit.py" --log "$t/$d/out" --copy "$c" > "$t/$d/verify.out" 2>&1
+    echo $? > "$t/$d/verify.rc"
 done
 /usr/bin/python3 -I - "$t" "$OUB_N" <<'OUB_PY_END'
 EOF
     cat "$TESTS/check-spill.py"; printf '\nOUB_PY_END\n')
+# A record over the limit is in the copy only, and the copy is the session user's
+# file: what makes a change to it visible is the checkpoint on the container log.
+# That holds only if the checkpoint is on the log before the records it covers
+# are written anywhere. A forwarder that wrote first and committed afterwards,
+# killed in between, leaves records nothing vouches for: remove them and the
+# copy verifies. So: 200000 distinct commands appended at once to bash.log, and
+# SIGKILL while the forwarder is writing them out. The records over the limit
+# that exist must not be more than the last checkpoint on stdout counts, and
+# verify-audit.py must object once the last three are taken out of the copy.
+# (The pair as left need not verify: a checkpoint may be ahead of its records.)
+# tests/check-commit.py reads the result.
+static_check "static forwarder commits rate-limited records before writing them (killed mid-burst)" -e OUB_N=200000 < <(
+    cat <<'EOF'
+set -u
+f=/opt/oubliette/bin/oubliette-audit
+t=$(mktemp -d) || exit 61
+d=$t/k
+mkdir "$d" && : > "$d/exec.log" && : > "$d/bash.log" && : > "$d/events.log" && : > "$d/x" || exit 61
+# the burst waits in a file: appended in one go, it is all there before the forwarder is through a tenth of it
+for ((i = 1; i <= OUB_N; i++)); do
+    printf 'OUB2 %s.000000 kind=c pid=%d ppid=1 cmd=: oubk%d\n' "$EPOCHSECONDS" $((900000 + i % 20000)) "$i"
+done > "$t/burst"
+/usr/bin/python3 -I "$f" --user u --exec-id e --spool "$d" --xvnc-log "$d/x" --copy "$d/copy.log" > "$d/out" 2> "$d/err" &
+fp=$!
+n=0
+for i in {1..80}; do
+    grep -q '"ev":"startup_summary"' "$d/out" && { n=1; break; }
+    [ ! -s "$d/err" ] || { echo "the forwarder does not run: $(tail -n 1 "$d/err" | cut -c1-200)"; exit 63; }
+    sleep 0.5
+done
+[ "$n" = 1 ] || { echo "no startup_summary from the forwarder within 40 s"; exit 64; }
+cat "$t/burst" >> "$d/bash.log"
+# killed a moment after the first checkpoint: it is then in the middle of the burst
+for i in {1..400}; do
+    grep -q '"ev":"spill"' "$d/out" && break
+    sleep 0.05
+done
+sleep 0.2
+kill -9 "$fp"; wait "$fp" 2>/dev/null
+EOF
+    echo "cat > \"\$t/verify-audit.py\" <<'OUB_VERIFY_END'"; cat "$HERE/verify-audit.py"; printf '\nOUB_VERIFY_END\n'
+    cat <<'EOF'
+/usr/bin/python3 -I - "$d" "$OUB_N" "$t/verify-audit.py" <<'OUB_PY_END'
+EOF
+    cat "$TESTS/check-commit.py"; printf '\nOUB_PY_END\n')
 static_check "static no script calls curl or wget" <<'EOF'
 set -u
 hit=""
@@ -804,6 +947,13 @@ if [ "$need_a" = 1 ]; then
     start_session "$A" "${VICE_ENV[@]}" "${PUBLISH[@]}" ${GPU_ARGS[@]+"${GPU_ARGS[@]}"} || true
 fi
 if want audit; then start_session "$F" "${VICE_ENV[@]}" ${NOGPU[@]+"${NOGPU[@]}"} || true; fi
+# R: its working directory is a host directory, as the Data Store volume is in VICE.
+# It is restarted in place at the end (section "stop").
+R="$PFX-restart"; R_STORE="$LOGDIR/restart-store"
+if want running; then
+    mkdir -p "$R_STORE" && chmod 777 "$R_STORE"
+    start_session "$R" "${VICE_ENV[@]}" ${NOGPU[@]+"${NOGPU[@]}"} -v "$R_STORE:/home/kasm-user/data-store" || true
+fi
 if [ "$need_b" = 1 ]; then
     # --add-host: with no interface at all "hostname -i" fails, and KasmVNC's vncserver
     # then refuses to start ("-interface has no default value"); a pod always has one
@@ -1193,6 +1343,41 @@ EOS
                fi ;;
         esac
     done
+
+    # The forwarder folds a command repeated within two seconds into a count
+    # (cmd_repeat). "The same command" has to mean the same directory as well:
+    # `cat f` in three directories reads three files. One script, run by /bin/sh
+    # so that the exec layer alone reports its commands: /bin/cat f in three
+    # directories, and once more in the last.
+    name="audit: the same command from another directory is its own record"
+    out=$(docker exec -i -u 1000 "$A" bash -s 2>&1 <<'EOS'
+mkdir -p /tmp/ptA /tmp/ptB /tmp/ptC && for d in A B C; do echo "$d" > "/tmp/pt$d/f"; done || exit 3
+printf '%s\n' 'cd /tmp/ptA; /bin/cat f' 'cd /tmp/ptB; /bin/cat f' 'cd /tmp/ptC; /bin/cat f' '/bin/cat f; exit 0' > /tmp/job.sh || exit 3
+/bin/sh /tmp/job.sh
+EOS
+    ); rc=$?
+    if [ "$rc" != 0 ] || [ "$(flat 40 <<<"$out")" != "A B C C" ]; then
+        record "$name" FAIL "/tmp/job.sh could not be run in session A (exit $rc): $(flat 200 <<<"$out")"
+    else
+        cat_seq() {   # the records of that command in log order: "cmd:<cwd>" or "cmd_repeat:<n>"
+            audit_lines "$A" | grep -aE '"src" *: *"exec"' | grep -aE '"cmd" *: *"/bin/cat f"' | while IFS= read -r l; do
+                e=$(field ev <<<"$l")
+                if [ "$e" = cmd ]; then printf '%s ' "cmd:$(field cwd <<<"$l")"; else printf '%s ' "$e:$(num n <<<"$l")"; fi
+            done
+        }
+        got="" t0=$SECONDS
+        while [ $((SECONDS - t0)) -lt 15 ]; do
+            got=$(cat_seq); case "$got" in *cmd_repeat*) break ;; esac
+            sleep 1
+        done
+        sleep 3; got=$(cat_seq)   # and nothing more after it
+        if [ "$got" = "cmd:/tmp/ptA cmd:/tmp/ptB cmd:/tmp/ptC cmd_repeat:1 " ]; then
+            record "$name" PASS "/bin/cat f run by one script in /tmp/ptA, /tmp/ptB, /tmp/ptC and /tmp/ptC again: a cmd record with each cwd, then cmd_repeat n 1 for the fourth"
+        else
+            record "$name" FAIL "/bin/cat f in /tmp/ptA, /tmp/ptB, /tmp/ptC and /tmp/ptC again gave the records '${got% }' (want cmd:/tmp/ptA cmd:/tmp/ptB cmd:/tmp/ptC cmd_repeat:1)" \
+                "$(audit_lines "$A" | grep -aE '"cmd" *: *"/bin/cat f"' | tail -n 5 | cut -c1-260)"
+        fi
+    fi
 
     # every audit line must be one JSON object on one line, short enough for the log pipeline
     all=$(logs "$A")
@@ -1620,20 +1805,23 @@ if [ "$need_b" = 1 ]; then docker logs "$B" > "$LOGDIR/$B.log" 2>&1; docker rm -
 if want tamper; then
     say "tamper: one container per case"
     TX="$PFX-tamper-xvnc"; TK="$PFX-tamper-kill"; TS="$PFX-tamper-stop"; TC="$PFX-tamper-clip"; TM="$PFX-tamper-max"
-    TH="$PFX-tamper-hb"; TD="$PFX-tamper-dlp"; TB="$PFX-tamper-beacon"
-    for c in "$TX" "$TK" "$TS" "$TC" "$TH" "$TD" "$TB"; do start_session "$c" "${VICE_ENV[@]}" ${NOGPU[@]+"${NOGPU[@]}"} || true; done
+    TD="$PFX-tamper-dlp"; TB="$PFX-tamper-beacon"; TF="$PFX-tamper-copyfifo"
+    TN="$PFX-tamper-hbdrain"; TL="$PFX-tamper-lease"; TJ="$PFX-tamper-crafted"; TP="$PFX-tamper-tick"
+    for c in "$TX" "$TK" "$TS" "$TC" "$TD" "$TB" "$TF" "$TN" "$TL" "$TJ" "$TP"; do start_session "$c" "${VICE_ENV[@]}" ${NOGPU[@]+"${NOGPU[@]}"} || true; done
     start_session "$TM" "${VICE_ENV[@]}" ${NOGPU[@]+"${NOGPU[@]}"} -e OUBLIETTE_MAX_SESSION=45 || true; tm_start=$SECONDS
 
     # the forwarder's pid inside the container; the pattern cannot match the shell that runs it
     fwd_pid() { in_session "$1" bash -c 'pgrep -f "[o]ubliette-audit" | head -1' 2>/dev/null; }
     wait_fwd() { local t0=$SECONDS p; while [ $((SECONDS - t0)) -lt 30 ]; do p=$(fwd_pid "$1"); [ -n "$p" ] && { echo "$p"; return 0; }; sleep 2; done; return 1; }
-    # name check-name what-was-done [seconds [reason]]: the container must be gone
-    # (within TAMPER_WAIT s, or the seconds given), non-zero, with session_stop (of
-    # that reason, when one is given) and no restart
+    # name check-name what-was-done [seconds [reason [problems [note]]]]: the container
+    # must be gone (within TAMPER_WAIT s, or the seconds given), non-zero, with
+    # session_stop (of that reason, or one of `a|b`, when given) and no restart.
+    # problems: what the caller already found wrong (the check then fails whatever
+    # happens here); note: what it found right, for the PASS line.
     ended() {
         local c=$1 name=$2 code out why="" line limit=${4:-$TAMPER_WAIT} t0=$SECONDS
         if ! wait_exit "$c" "$limit"; then
-            record "$name" FAIL "$3, and the session is still running after $limit s" \
+            record "$name" FAIL "$3, and the session is still running after $limit s${6:+; before that: $6}" \
                 "$(log_tail "$c" 5; echo "Xvnc now: $(xvnc_argv "$c" | grep -A1 -xE -- '-(SendCutText|AcceptCutText|SendPrimary|AllowOverride)' | flat 300)")"
             return 1
         fi
@@ -1641,10 +1829,11 @@ if want tamper; then
         [ "$code" != 0 ] || why+="exit code 0; "
         line=$(grep -aE '^MESA_AUDIT v1 \{.*"ev" *: *"session_stop"' <<<"$out" | tail -1)
         [ -n "$line" ] || why+="no session_stop line; "
-        [ -z "${5-}" ] || [ -z "$line" ] || [ "$(field reason <<<"$line")" = "$5" ] || why+="session_stop reason '$(field reason <<<"$line")', expected '$5'; "
+        [ -z "${5-}" ] || [ -z "$line" ] || [[ "$(field reason <<<"$line")" =~ ^($5)$ ]] || why+="session_stop reason '$(field reason <<<"$line")', expected '${5//|/ or }'; "
+        why+=${6-}
         grep -aqiE 'restarting|crashed, restart' <<<"$out" && why+="the log reports a restart; "
         if [ -z "$why" ]; then
-            record "$name" PASS "$3: container ended${4:+ after $((SECONDS - t0)) s}, exit $code, session_stop reason '$(field reason <<<"$line")'"
+            record "$name" PASS "$3: container ended${4:+ after $((SECONDS - t0)) s}, exit $code, session_stop reason '$(field reason <<<"$line")'${7:+; $7}"
         else
             record "$name" FAIL "$3: $why(exit $code)" "$(tail -n 6 <<<"$out")"
         fi
@@ -1684,23 +1873,211 @@ if want tamper; then
         record "$name" FAIL "the session did not start: $why" "$(log_tail "$TS" 6)"
     fi
 
-    # The forwarder is alive and not stopped, but its heartbeat no longer changes:
-    # PID 1 must not take a live process for a working one. (A directory, because the
-    # forwarder would simply write a deleted file again.)
-    name="tamper: heartbeat replaced by a directory"
-    if why=$(wait_xvnc "$TH"); then
-        if p=$(wait_fwd "$TH"); then
+    # The heartbeat no longer lives in the session user's spool: PID 1 opens a pipe
+    # at the top of vnc_startup.sh and hands it to the forwarder as --heartbeat-fd,
+    # the forwarder writes a byte every two seconds, PID 1 reads once a loop. PID 1
+    # opens nothing of the user's while it watches. Two things the user can still
+    # try on that pipe, one container each.
+    #
+    # Drain PID 1's end of the pipe so the beats never reach it. PID 1 reads the
+    # pipe only once every three seconds; a reader blocked on it the rest of the
+    # time takes each byte first. A forwarder that is alive and sending beats PID 1
+    # cannot see is a stalled forwarder: the session ends, reason audit_forwarder_stalled.
+    name="tamper: a heartbeat that no longer arrives ends the session"
+    if why=$(wait_xvnc "$TN"); then
+        if p=$(wait_fwd "$TN"); then
             sleep 5
-            if in_session "$TH" bash -c 'h=/var/log/oubliette/heartbeat; for i in 1 2 3 4 5 6; do rm -f "$h"; mkdir "$h" 2>/dev/null && break; done; [ -d "$h" ]' 2>/dev/null; then
-                ended "$TH" "$name" "heartbeat file replaced by a directory (the forwarder, pid $p, keeps running)" "$STALL_WAIT" audit_forwarder_stalled
+            n=$(in_session "$TN" bash -c 'tr "\0" "\n" < /proc/'"$p"'/cmdline | awk "/^--heartbeat-fd\$/{getline; print; exit}"' 2>/dev/null)
+            if [[ "$n" =~ ^[0-9]+$ ]] && in_session "$TN" bash -c '[ -e /proc/1/fd/'"$n"' ]' 2>/dev/null; then
+                # a persistent blocking reader of PID 1's heartbeat pipe
+                in_session "$TN" bash -c 'setsid sh -c "exec cat /proc/1/fd/'"$n"' >/dev/null 2>&1" </dev/null >/dev/null 2>&1 &' 2>/dev/null
+                ended "$TN" "$name" "PID 1's heartbeat pipe (fd $n) drained so no beat reaches it (the forwarder, pid $p, keeps sending)" "$STALL_WAIT" audit_forwarder_stalled
             else
-                record "$name" FAIL "could not replace /var/log/oubliette/heartbeat by a directory as uid 1000" "$(in_session "$TH" ls -la /var/log/oubliette 2>&1 | head -8)"
+                record "$name" FAIL "could not read --heartbeat-fd from the forwarder's command line, or open PID 1's end of it: got '${n:-nothing}'" "$(in_session "$TN" bash -c 'tr "\0" " " < /proc/'"$p"'/cmdline' 2>&1 | cut -c1-200)"
             fi
         else
             record "$name" FAIL "no audit forwarder process (oubliette-audit) in the session within 30 s"
         fi
     else
-        record "$name" FAIL "the session did not start: $why" "$(log_tail "$TH" 6)"
+        record "$name" FAIL "the session did not start: $why" "$(log_tail "$TN" 6)"
+    fi
+
+    # A write lease on a file PID 1 might open freezes the opener until the kernel
+    # breaks the lease (lease-break-time, 45 s by default). The reviewer froze PID 1
+    # that way through the old heartbeat file. PID 1 must not open anything of the
+    # user's in its watch loop. Here: a lease on a fresh file at the audit copy's
+    # path, and a lease on a regular file at the old heartbeat path. PID 1's only
+    # write to the copy is through copy_append, which bounds its wait by the clock
+    # and, finding the open held, kills the writer after about two seconds and says
+    # once "audit copy blocks on open" -- it does not wait out the lease. The
+    # heartbeat lease must do nothing at all: PID 1 no longer touches that file.
+    # Killing the forwarder must still end the session promptly.
+    name="tamper: a lease on a file in PID 1's way does not hold it"
+    if why=$(wait_xvnc "$TL"); then
+        if p=$(wait_fwd "$TL"); then
+            wait_http "$TL" inside >/dev/null; sleep 5
+            docker exec -i -u 1000 "$TL" bash -c 'cat > /tmp/lease-hold.py' < "$TESTS/lease-hold.py"
+            blocks_said() { audit_ev "$TL" tamper | grep -acE '"detail" *: *"audit copy blocks on open"'; }
+            if out=$(in_session "$TL" bash -c '
+                    f=$HOME/data-store/.oubliette/audit.log; h=/var/log/oubliette/heartbeat
+                    [ -d "$(dirname "$f")" ] || { echo "no copy directory at $(dirname "$f")"; exit 1; }
+                    rm -f "$f"; : > "$f" || { echo "could not create a new file at the copy path"; exit 1; }
+                    : > "$h" 2>/dev/null || { echo "could not create a regular heartbeat file"; exit 1; }
+                    setsid /usr/bin/python3 -I /tmp/lease-hold.py "$f" "$h" > /tmp/lease.out 2>&1 < /dev/null &
+                    for i in $(seq 1 60); do
+                        grep -q "leases held" /tmp/lease.out 2>/dev/null && { echo ok; exit 0; }
+                        grep -qiE "could not|cannot" /tmp/lease.out 2>/dev/null && { cat /tmp/lease.out; exit 1; }
+                        sleep 0.5
+                    done
+                    echo "lease not confirmed: $(cat /tmp/lease.out 2>/dev/null)"; exit 1' 2>&1); then
+                t0=$SECONDS; pre=""
+                in_session "$TL" bash -c 'pkill -x xfce4-session; exit 0' 2>/dev/null
+                while [ "$(blocks_said)" = 0 ] && [ $((SECONDS - t0)) -lt 15 ]; do sleep 1; done
+                took=$((SECONDS - t0))
+                [ "$(blocks_said)" != 0 ] || pre+="no init tamper line 'audit copy blocks on open' within 15 s of ending xfce4-session; "
+                running "$TL" && [ "$(fwd_pid "$TL")" = "$p" ] || pre+="the session or its forwarder (pid $p) was gone before the forwarder was killed; "
+                sleep 5
+                in_session "$TL" kill -9 "$p" 2>/dev/null
+                ended "$TL" "$name" "write leases on a new file at the copy path and on a heartbeat file, xfce4-session ended, forwarder (pid $p) killed" 20 audit_forwarder_exited \
+                    "$pre" "init tamper line 'audit copy blocks on open' within $took s; the heartbeat-file lease did not hold PID 1"
+            else
+                record "$name" FAIL "could not take the write leases as uid 1000: $(flat 200 <<<"$out")" "$(in_session "$TL" cat /tmp/lease.out 2>&1 | head -6)"
+            fi
+        else
+            record "$name" FAIL "no audit forwarder process (oubliette-audit) in the session within 30 s"
+        fi
+    else
+        record "$name" FAIL "the session did not start: $why" "$(log_tail "$TL" 6)"
+    fi
+
+    # The session user can write to the spool the forwarder reads. A crafted
+    # exec.log line used to cost the forwarder quadratic time to parse (a 60 KB line
+    # took seconds; a few stalled it, and a stalled forwarder ends the session). It
+    # now splits the fields by hand. Forty such lines, then a real marker: the
+    # marker must be recorded within ten seconds and the session must outlast it.
+    # (A regression ends this session, so it has its own container.)
+    name="audit: crafted spool lines do not stall the forwarder"
+    if why=$(wait_xvnc "$TJ"); then
+        if p=$(wait_fwd "$TJ"); then
+            sleep 5
+            m="$MK-crafted"
+            if out=$(in_session "$TJ" bash -s "$m" 2>&1 <<'EOS'
+e=/var/log/oubliette/exec.log
+[ -w "$e" ] || { echo "cannot write $e"; exit 1; }
+pad=$(printf 'a cwd=%.0s' $(seq 1 10000))      # ~60 KB, and no " cmd=" at all
+for i in $(seq 1 40); do printf 'OUB1 1.0 pid=1 ppid=1 sid=1 tty=x exe=%s\n' "$pad"; done >> "$e"
+/bin/true "$1"
+EOS
+            ); then
+                line="" t0=$SECONDS
+                while [ $((SECONDS - t0)) -lt 10 ]; do
+                    line=$(audit_lines "$TJ" | grep -aF "$m" | head -1); [ -z "$line" ] || break
+                    sleep 1
+                done
+                took=$((SECONDS - t0))
+                if [ -z "$line" ]; then
+                    record "$name" FAIL "the marker /bin/true $m was not recorded within 10 s of 40 crafted ~60 KB exec.log lines: the forwarder is stalled" "$(audit_lines "$TJ" | tail -n 4)"
+                else
+                    t1=$SECONDS
+                    while [ $((SECONDS - t1)) -lt 45 ] && running "$TJ"; do sleep 3; done
+                    if running "$TJ" && [ "$(fwd_pid "$TJ")" = "$p" ]; then
+                        record "$name" PASS "40 crafted ~60 KB exec.log lines with no cmd= field: the marker was recorded after $took s and the forwarder (pid $p) and session were still up 45 s later"
+                    else
+                        record "$name" FAIL "the marker was recorded, then $((SECONDS - t1)) s later the session ended (exit $(exit_code "$TJ")) or the forwarder changed" "$(log_tail "$TJ" 6)"
+                    fi
+                fi
+            else
+                record "$name" FAIL "could not append crafted lines to exec.log as uid 1000: $(flat 160 <<<"$out")"
+            fi
+        else
+            record "$name" FAIL "no audit forwarder process (oubliette-audit) in the session within 30 s"
+        fi
+    else
+        record "$name" FAIL "the session did not start: $why" "$(log_tail "$TJ" 6)"
+    fi
+
+    # PID 1's copy-append waits on a pipe between its writes to the copy; anyone in
+    # the session can write to that pipe through /proc/1/fd and make the wait return
+    # at once. Because the wait is bounded by the clock and not by counting returns,
+    # that must not make copy_append give up on a copy that is simply taking a
+    # moment. Flood the pipe while the desktop is restarted: PID 1's desktop_restart
+    # line must reach both the container log and the copy, with no "audit copy
+    # blocks on open", and the session goes on.
+    name="tamper: PID 1's timer pipe written by the user does not fake a blocked copy"
+    if why=$(wait_xvnc "$TP"); then
+        if p=$(wait_fwd "$TP"); then
+            wait_http "$TP" inside >/dev/null; sleep 5
+            hbfd=$(in_session "$TP" bash -c 'tr "\0" "\n" < /proc/'"$p"'/cmdline | awk "/^--heartbeat-fd\$/{getline; print; exit}"' 2>/dev/null)
+            tick=$(in_session "$TP" bash -c '
+                for f in /proc/1/fd/*; do
+                    n=$(basename "$f"); case "$n" in 0|1|2) continue;; esac
+                    [ "$n" = "'"$hbfd"'" ] && continue
+                    case "$(readlink "$f" 2>/dev/null)" in pipe:*) echo "$n"; break;; esac
+                done' 2>/dev/null)
+            blocks_said() { audit_ev "$TP" tamper | grep -acE '"detail" *: *"audit copy blocks on open"'; }
+            copy_restart() { docker exec -u 1000 "$TP" bash -c 'grep -acE "\"ev\" *: *\"desktop_restart\"" "$HOME/data-store/.oubliette/audit.log" 2>/dev/null' 2>/dev/null; }
+            if [[ "$tick" =~ ^[0-9]+$ ]]; then
+                docker exec -i -u 1000 "$TP" bash -c 'cat > /tmp/pipe-flood.py' < "$TESTS/pipe-flood.py"
+                in_session "$TP" bash -c 'setsid /usr/bin/python3 -I /tmp/pipe-flood.py '"$tick"' 15 </dev/null >/dev/null 2>&1 &' 2>/dev/null
+                sleep 2; t0=$SECONDS
+                in_session "$TP" bash -c 'pkill -x xfce4-session; exit 0' 2>/dev/null
+                while [ -z "$(audit_ev "$TP" desktop_restart)" ] && [ $((SECONDS - t0)) -lt 20 ]; do sleep 1; done
+                sleep 14   # the 15 s of writing finishes; PID 1 settles
+                bad=""
+                [ -n "$(audit_ev "$TP" desktop_restart)" ] || bad+="no desktop_restart line on the container log; "
+                [ "$(copy_restart)" != 0 ] || bad+="the desktop_restart line is not in the working-directory copy: copy_append was cut short; "
+                [ "$(blocks_said)" = 0 ] || bad+="an 'audit copy blocks on open' line was logged although the copy is a normal file; "
+                running "$TP" && [ "$(fwd_pid "$TP")" = "$p" ] || bad+="the session ended (exit $(exit_code "$TP")) or the forwarder changed; "
+                if [ -z "$bad" ]; then
+                    record "$name" PASS "newlines written to PID 1's timer pipe (fd $tick) for 15 s during a desktop restart: desktop_restart on the log and in the copy, no 'audit copy blocks on open', session up"
+                else
+                    record "$name" FAIL "$bad" "$(audit_ev "$TP" tamper | tail -n 3 | cut -c1-200)"
+                fi
+            else
+                record "$name" FAIL "could not find PID 1's timer pipe fd (--heartbeat-fd is $hbfd; PID 1's pipe fds: $(in_session "$TP" bash -c 'for f in /proc/1/fd/*; do case "$(readlink "$f" 2>/dev/null)" in pipe:*) printf "%s " "$(basename "$f")";; esac; done'))"
+            fi
+        else
+            record "$name" FAIL "no audit forwarder process (oubliette-audit) in the session within 30 s"
+        fi
+    else
+        record "$name" FAIL "the session did not start: $why" "$(log_tail "$TP" 6)"
+    fi
+
+    # The working-directory copy. The forwarder appends to it, and so does PID 1,
+    # for its own lines. With a FIFO at that path: the forwarder says that the copy
+    # was removed and that what is there now is not a regular file, and goes on
+    # with the container log alone. Then the desktop is restarted, which makes
+    # PID 1 write a line (desktop_restart): a PID 1 that waited in that open would
+    # stop watching. Ten seconds later the forwarder is killed, and the session has
+    # to end as it does without any FIFO.
+    name="tamper: a FIFO in place of the audit copy cannot stall PID 1 or the forwarder"
+    if why=$(wait_xvnc "$TF"); then
+        if p=$(wait_fwd "$TF"); then
+            wait_http "$TF" inside >/dev/null; sleep 5
+            copy_said() { audit_ev "$TF" tamper | grep -acE "\"detail\" *: *\"audit copy $1\""; }
+            if out=$(in_session "$TF" bash -c 'f=$HOME/data-store/.oubliette/audit.log; [ -f "$f" ] || { echo "there is no copy at $f"; exit 1; }
+                    for i in 1 2 3 4 5 6; do rm -f "$f"; mkfifo "$f" 2>/dev/null && break; done
+                    [ -p "$f" ] || { echo "no FIFO at $f after six tries"; exit 1; }' 2>&1); then
+                t0=$SECONDS; pre=""
+                in_session "$TF" bash -c 'pkill -x xfce4-session; exit 0' 2>/dev/null
+                while [ -z "$(audit_ev "$TF" desktop_restart)" ] && [ $((SECONDS - t0)) -lt 20 ]; do sleep 1; done
+                while [ $((SECONDS - t0)) -lt 10 ]; do sleep 1; done
+                [ -n "$(audit_ev "$TF" desktop_restart)" ] || pre+="no desktop_restart line within 20 s of ending xfce4-session; "
+                [ "$(copy_said removed)" != 0 ] || pre+="no tamper line 'audit copy removed'; "
+                [ "$(copy_said 'is not a regular file')" != 0 ] || pre+="no tamper line 'audit copy is not a regular file'; "
+                running "$TF" && [ "$(fwd_pid "$TF")" = "$p" ] || pre+="the session or its forwarder (pid $p) was gone before the forwarder was killed; "
+                waited=$((SECONDS - t0))
+                in_session "$TF" kill -9 "$p" 2>/dev/null
+                ended "$TF" "$name" "copy replaced by a FIFO, xfce4-session ended (PID 1 logs desktop_restart), forwarder (pid $p) killed $waited s after the FIFO" 20 audit_forwarder_exited \
+                    "$pre" "tamper lines 'audit copy removed' and 'audit copy is not a regular file' before that"
+            else
+                record "$name" FAIL "could not put a FIFO in the copy's place as uid 1000: $(flat 160 <<<"$out")" "$(in_session "$TF" bash -c 'ls -la "$HOME/data-store/.oubliette"' 2>&1 | head -6)"
+            fi
+        else
+            record "$name" FAIL "no audit forwarder process (oubliette-audit) in the session within 30 s"
+        fi
+    else
+        record "$name" FAIL "the session did not start: $why" "$(log_tail "$TF" 6)"
     fi
 
     # Xvnc's own DLP log lines, appended to its log the way Xvnc writes them (the
@@ -1805,6 +2182,48 @@ if want tamper; then
         record "$name" FAIL "the session or its audit forwarder did not start: ${why:-no oubliette-audit process within 30 s}" "$(log_tail "$TB" 6)"
     fi
 
+    # The working-directory copy is the session user's file. Taking it away, putting
+    # another file in its place or cutting it short must each leave a line on the
+    # container log, and the forwarder must go on with a copy; none of it ends the
+    # session. (An edit that keeps the size is what the spill checkpoints are for.)
+    # In the same desktop as the beacon check: neither ends it.
+    name="tamper: removing, replacing or truncating the audit copy is reported"
+    if running "$TB" && [ -n "$(fwd_pid "$TB")" ]; then
+        tampers() { audit_ev "$TB" tamper | grep -aE '"src" *: *"audit"' | grep -acE "\"detail\" *: *\"audit copy ($1)\""; }   # detail words
+        on_copy() { in_session "$TB" bash -c 'f=$HOME/data-store/.oubliette/audit.log; '"$1" 2>&1; }                          # shell text
+        bad=""; said=""
+        # what is done | the detail it must give. "replaced": the old file keeps a name
+        # (a hard link), so it is not also removed; sed -i renames a new file over the
+        # copy, which leaves the old one without a name: either word is right for it.
+        for step in 'rm~rm -f "$f"~removed' \
+                    'another file moved over it~cp -p "$f" "$f.new" && ln -f "$f" "$f.kept" && mv -f "$f.new" "$f"~replaced' \
+                    'truncated to nothing~: > "$f"~truncated' \
+                    'sed -i~sed -i -e "1s/^/ /" "$f"~removed|replaced'; do
+            label=${step%%~*}; words=${step##*~}; op=${step#*~}; op=${op%~*}
+            in_session "$TB" bash -c '[ -f "$HOME/data-store/.oubliette/audit.log" ]' 2>/dev/null || { bad+="before \`$op\` there is no copy to work on; "; continue; }
+            n0=$(tampers "$words"); out=$(on_copy "$op") || { bad+="\`$op\` failed as uid 1000: $(flat 100 <<<"$out"); "; continue; }
+            t0=$SECONDS
+            while [ "$(tampers "$words")" -le "$n0" ] && [ $((SECONDS - t0)) -lt 10 ]; do sleep 1; done
+            if [ "$(tampers "$words")" -le "$n0" ]; then
+                bad+="\`$op\`: no tamper line saying 'audit copy ${words//|/ or }' within 10 s; "
+            else
+                said+="$label: '$(audit_ev "$TB" tamper | tail -1 | field detail)'; "
+            fi
+            sleep 2   # the forwarder starts a new copy with the line that reports the old one
+        done
+        in_session "$TB" bash -c '[ -s "$HOME/data-store/.oubliette/audit.log" ]' 2>/dev/null || bad+="after the last step there is no copy, or an empty one: the forwarder did not start a new one; "
+        sleep 6   # two rounds of PID 1's monitor
+        running "$TB" && docker exec "$TB" pgrep -ox Xvnc >/dev/null 2>&1 || bad+="the session ended (exit $(exit_code "$TB")): none of this is a reason to end it; "
+        [ -z "$(audit_ev "$TB" session_stop)" ] || bad+="a session_stop line was logged; "
+        if [ -z "$bad" ]; then
+            record "$name" PASS "${said}the forwarder writes a copy again after each; the session and Xvnc still run"
+        else
+            record "$name" FAIL "$bad" "$(audit_ev "$TB" tamper | tail -n 4 | cut -c1-200)"
+        fi
+    else
+        record "$name" FAIL "the desktop of the beacon check is not running (exit $(exit_code "$TB")), or has no forwarder" "$(log_tail "$TB" 5)"
+    fi
+
     name="tamper: re-enable the clipboard from inside the session"
     if why=$(wait_xvnc "$TC"); then
         wait_http "$TC" inside >/dev/null
@@ -1856,7 +2275,7 @@ if want tamper; then
     else
         record "$name" FAIL "still running $((SECONDS - tm_start)) s after the start with OUBLIETTE_MAX_SESSION=45" "$(log_tail "$TM" 5)"
     fi
-    for c in "$TX" "$TK" "$TS" "$TC" "$TH" "$TD" "$TB" "$TM"; do docker logs "$c" > "$LOGDIR/$c.log" 2>&1; docker rm -f "$c" >/dev/null 2>&1; done
+    for c in "$TX" "$TK" "$TS" "$TC" "$TD" "$TB" "$TF" "$TN" "$TL" "$TJ" "$TP" "$TM"; do docker logs "$c" > "$LOGDIR/$c.log" 2>&1; docker rm -f "$c" >/dev/null 2>&1; done
 fi
 
 # =============================================================================== flood (result)
@@ -1865,8 +2284,6 @@ if want audit; then
         say "audit: the flood's records (session F)"
         # the summary of what was kept off the log comes 60 s after the limit was reached
         while [ -z "$(audit_ev "$F" suppressed)" ] && [ $((SECONDS - FLOOD_T)) -lt "$FLOOD_WAIT" ] && running "$F"; do sleep 3; done
-        # a number field of one audit line; the first one of that name ("top" has an "n" per program too)
-        num() { grep -aoE "\"$1\" *: *[0-9]+" | head -1 | grep -oE '[0-9]+$'; }
         sn=0; sc=0; so=0; su=0; sk=0; bad=""
         while IFS= read -r line; do
             [ -n "$line" ] || continue
@@ -1898,6 +2315,64 @@ if want audit; then
             else
                 record "$FLOOD_NAME" FAIL "$bad" "$(audit_ev "$F" suppressed | tail -n 2 | cut -c1-300)"
             fi
+
+            # The records over the limit are in the copy only, a file the session user can
+            # edit. The container log carries checkpoints over them (ev spill: how many, and
+            # a SHA-256 over those lines), and verify-audit.py compares the two. Taken here:
+            # the log first, then the copy, so the copy has everything the log speaks of.
+            VNAME="audit flood: the copy verifies against the log, and a changed copy does not"
+            vd=$LOGDIR/flood; mkdir -p "$vd"
+            snapshot() {
+                logs "$F" > "$vd/log"
+                docker exec -u 1000 "$F" bash -c 'cat "$HOME/data-store/.oubliette/audit.log"' > "$vd/copy" 2>/dev/null
+                nlim=$(grep -acE '"limited" *: *true' "$vd/copy")
+                spill=$(grep -a '^MESA_AUDIT v1 {' "$vd/log" | grep -aE '"ev" *: *"spill"' | tail -1 | num n)
+            }
+            snapshot
+            [ "${spill:-0}" = "$nlim" ] || { sleep 2; snapshot; }   # a record may fall between the two reads
+            # three copies a user might leave: one limited record gone, one changed in
+            # place (same length), all of them gone
+            awk '!d && /"limited" *: *true/ { d = 1; next } { print }' "$vd/copy" > "$vd/copy-one-deleted"
+            awk '!d && /"limited" *: *true/ && sub(/\/bin\/true /, "/bin/trux ") { d = 1 } { print }' "$vd/copy" > "$vd/copy-one-edited"
+            grep -avE '"limited" *: *true' "$vd/copy" > "$vd/copy-none-limited"
+            # a fourth: the copy cut off before its last five limited records (the end of a
+            # burst is where a command would be hidden). And the other way round: the copy
+            # as written, against a log that has lost its checkpoints.
+            awk -v cut=$((nlim - 4)) '/"limited" *: *true/ && ++k >= cut { exit } { print }' "$vd/copy" > "$vd/copy-tail-cut"
+            grep -avE '^MESA_AUDIT v1 \{.*"ev" *: *"spill"' "$vd/log" > "$vd/log-no-checkpoints"
+            # one more line in the copy: a hundred thousand markers. verify-audit.py
+            # must try only a bounded number of them, report the line as unverifiable
+            # (exit 1), and not take appreciably longer than a clean run.
+            { cat "$vd/copy"; yes 'MESA_AUDIT v1 ' | head -n 100000 | tr -d '\n'; printf '\n'; } > "$vd/copy-crowded"
+            bad=""
+            [ "$nlim" -ge 6 ] || bad+="only $nlim limited records in the copy: its tail cannot be cut; "
+            [ -n "$spill" ] && [ "$nlim" -ge 1 ] && [ "$spill" = "$nlim" ] \
+                || bad+="the last spill checkpoint on the container log says n '${spill:-none}', the copy has $nlim limited records; "
+            vb0=$SECONDS; verify_audit "$vd/log" "$vd/copy" "$vd/verify.out"; v=$?; vbase=$((SECONDS - vb0))
+            [ "$v" = 0 ] || bad+="verify-audit.py exits $v on the untouched copy ($(grep -a -m1 -E 'MISMATCH|rror' "$vd/verify.out" | flat 160)); "
+            [ "$(wc -c < "$vd/copy-one-edited")" = "$(wc -c < "$vd/copy")" ] || bad+="the edited copy is not the length of the original; "
+            for k in "one-deleted|one limited record deleted" "one-edited|one limited record edited in place" "none-limited|every limited record removed" \
+                     "tail-cut|everything from the fifth-last limited record on cut off"; do
+                what=${k#*|}; k=${k%%|*}
+                if cmp -s "$vd/copy" "$vd/copy-$k"; then bad+="the copy with $what could not be made; "; continue; fi
+                verify_audit "$vd/log" "$vd/copy-$k" "$vd/verify-$k.out"; v=$?
+                [ "$v" = 1 ] || bad+="verify-audit.py exits $v, not 1, on the copy with $what ($(tail -n 1 "$vd/verify-$k.out" | flat 120)); "
+            done
+            [ "$(grep -acE '"limited" *: *true' "$vd/copy-tail-cut")" = $((nlim - 5)) ] || bad+="the copy without its tail does not have $((nlim - 5)) limited records; "
+            if grep -aqE '"ev" *: *"spill"' "$vd/log-no-checkpoints" || ! [ -s "$vd/log-no-checkpoints" ]; then
+                bad+="the log without its spill lines could not be made; "
+            else
+                verify_audit "$vd/log-no-checkpoints" "$vd/copy" "$vd/verify-no-checkpoints.out"; v=$?
+                [ "$v" = 1 ] || bad+="verify-audit.py exits $v, not 1, on the untouched copy with a log that has no spill line ($(tail -n 1 "$vd/verify-no-checkpoints.out" | flat 120)); "
+            fi
+            vc0=$SECONDS; verify_audit "$vd/log" "$vd/copy-crowded" "$vd/verify-crowded.out"; v=$?; vcrowd=$((SECONDS - vc0))
+            [ "$v" = 1 ] || bad+="verify-audit.py exits $v, not 1, on a copy with a line of 100000 markers ($(tail -n 1 "$vd/verify-crowded.out" | flat 120)); "
+            [ "$vcrowd" -lt $((vbase + 10)) ] || bad+="the crowded-line check took ${vcrowd}s, a clean run ${vbase}s: the marker search is not bounded; "
+            if [ -z "$bad" ]; then
+                record "$VNAME" PASS "last spill checkpoint n $spill = the limited records in the copy; verify-audit.py: exit 0 on the copy as written ($(grep -a -m1 '^checked' "$vd/verify.out" | sed 's/^checked *//' | flat 110)), exit 1 with one limited record deleted, one edited in place, all removed, the tail from the fifth-last on cut off, on the untouched copy against the log without its spill lines, and on a copy line of 100000 markers (${vcrowd}s vs a clean ${vbase}s)"
+            else
+                record "$VNAME" FAIL "$bad" "$(grep -a -m3 MISMATCH "$vd"/verify*.out | cut -c1-240)"
+            fi
         fi
     fi
     docker logs "$F" > "$LOGDIR/$F.log" 2>&1; docker rm -f "$F" >/dev/null 2>&1
@@ -1907,16 +2382,107 @@ fi
 if want running && [ "$A_UP" = 1 ]; then
     say "running: docker stop leaves session_stop (session A)"
     if running "$A"; then
+        t0=$SECONDS
         docker stop -t 20 "$A" >/dev/null 2>&1
-        line=$(audit_ev "$A" session_stop | tail -1); code=$(exit_code "$A")
-        if [ -n "$line" ] && [ "$code" != 137 ]; then
-            record "running docker stop leaves session_stop" PASS "exit $code, session_stop reason '$(field reason <<<"$line")'"
+        took=$((SECONDS - t0))
+        line=$(audit_ev "$A" session_stop | tail -1); code=$(exit_code "$A"); bad=""
+        [ -n "$line" ] || bad+="no session_stop line on the container log; "
+        [ "$code" != 137 ] || bad+="exit 137: killed after the 20 s grace period; "
+        # PID 1 writes its last line to the working-directory copy as well, from its
+        # EXIT trap, and gives that write two seconds. A write that finished must
+        # not be taken for one that hangs: an honest stop is not a tamper event.
+        n=$(audit_ev "$A" tamper | grep -acE '"detail" *: *"audit copy blocks on open"')
+        [ "$n" = 0 ] || bad+="an honest stop logged $n tamper line(s) 'audit copy blocks on open'; "
+        if docker cp "$A:/home/kasm-user/data-store/.oubliette/audit.log" "$LOGDIR/$A.copy.log" >/dev/null 2>&1; then
+            grep -aqE '^MESA_AUDIT v1 \{.*"ev" *: *"session_stop"' "$LOGDIR/$A.copy.log" || bad+="session_stop is not in the working-directory copy; "
         else
-            record "running docker stop leaves session_stop" FAIL "exit $code (137 = killed after the grace period); session_stop line: '${line:-none}'" "$(log_tail "$A" 5)"
+            bad+="the working-directory copy could not be read from the stopped container; "
+        fi
+        if [ -z "$bad" ]; then
+            record "running docker stop leaves session_stop" PASS "docker stop returned after $took s, exit $code, session_stop reason '$(field reason <<<"$line")' on the log and in the copy, no 'audit copy blocks on open' line"
+        else
+            record "running docker stop leaves session_stop" FAIL "${bad}(docker stop took $took s, exit $code)" "$(log_tail "$A" 5)"
         fi
     else
         record "running docker stop leaves session_stop" FAIL "session A ended by itself before the stop (exit $(exit_code "$A"))" "$(log_tail "$A" 8)"
     fi
+fi
+
+# A container restarted in place (docker restart; a pod whose container is
+# restarted) keeps its /tmp and its working-directory volume. Each start must be
+# a full session again: session_start saying restart "true" (the copy on the
+# volume is how PID 1 knows), a metrics beacon that reports (the lock the last
+# beacon left in /tmp must not keep the new one from starting, or the forwarder
+# says beacon_gone and records the beacon's own commands from then on), and no
+# false alarm from the stop before it. Last, the whole container log, three
+# forwarder runs, must verify against the copy on the volume.
+if want running; then
+    say "running: restart in place (session R)"
+    name="running restart in place keeps the beacon and the record"
+    # lines on the log since the last session_start: "<restart field> <MESA_METRICS lines>"
+    since_start() {
+        logs "$R" | awk '/^MESA_AUDIT v1 \{.*"ev" *: *"session_start"/ { n = 0; r = "none"
+                             if (match($0, /"restart" *: *"?[a-z]+/)) { r = substr($0, RSTART, RLENGTH); sub(/.*[:" ]/, "", r) } }
+                         /^MESA_METRICS v1 \{/ { n++ } END { print r, n + 0 }'
+    }
+    starts() { audit_ev "$R" session_start | grep -c .; }
+    if ! why=$(wait_xvnc "$R"); then
+        record "$name" FAIL "session R did not start: $why" "$(log_tail "$R" 6)"
+    elif ! in_session "$R" bash -c 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$HOME/data-store/.oubliette/audit.log" ] && exit 0; sleep 1; done; exit 1' 2>/dev/null; then
+        record "$name" SKIP "the host directory mounted at ~/data-store is not writable by uid 1000 here: no working-directory copy, nothing to restart on ($(in_session "$R" bash -c 'ls -ldn "$HOME/data-store"' 2>&1 | flat 100))"
+    else
+        bad=""; said=""
+        read -r r0 _ <<<"$(since_start)"
+        [ "$r0" = false ] || bad+="the first start says restart '$r0', expected false; "
+        # the first session's own beacon, before anything is restarted
+        t0=$SECONDS
+        while [ "$(since_start | cut -d' ' -f2)" = 0 ] && [ $((SECONDS - t0)) -lt 30 ]; do sleep 3; done
+        for round in 1 2; do
+            n0=$(starts)
+            docker restart -t 20 "$R" >/dev/null 2>&1 || { bad+="docker restart $round failed; "; break; }
+            t0=$SECONDS
+            while [ "$(starts)" -le "$n0" ] && [ $((SECONDS - t0)) -lt 60 ]; do sleep 2; done
+            if [ "$(starts)" -le "$n0" ]; then bad+="restart $round: no new session_start line within 60 s; "; break; fi
+            why=$(wait_xvnc "$R") || { bad+="restart $round: $why; "; break; }
+            # the beacon prints its first line after one interval (10 s): the same 30 s as the first start gets
+            t0=$SECONDS
+            while [ "$(since_start | cut -d' ' -f2)" = 0 ] && [ $((SECONDS - t0)) -lt 30 ]; do sleep 3; done
+            read -r r m <<<"$(since_start)"
+            [ "$r" = true ] || bad+="restart $round: session_start says restart '$r', expected true; "
+            [ "$m" -ge 1 ] || bad+="restart $round: no MESA_METRICS line within 30 s of the new session; "
+            b=$(beacons "$R" | grep -c .); [ "$b" = 1 ] || { sleep 3; b=$(beacons "$R" | grep -c .); }
+            [ "$b" = 1 ] || bad+="restart $round: $b beacon processes, expected 1; "
+            [ -z "$(audit_ev "$R" beacon_gone)" ] || bad+="restart $round: a beacon_gone line (the beacon did not start, or was not recognised); "
+            [ "$(audit_ev "$R" tamper | grep -acE '"detail" *: *"audit copy blocks on open"')" = 0 ] || bad+="restart $round: a tamper line 'audit copy blocks on open' from an honest stop; "
+            said+="restart $round: restart true, $m MESA_METRICS line(s) after $((SECONDS - t0)) s, 1 beacon; "
+        done
+        # the record of all three sessions: the log, and the copy on the volume
+        docker stop -t 20 "$R" >/dev/null 2>&1
+        vd=$LOGDIR/restart; mkdir -p "$vd"
+        logs "$R" > "$vd/log"
+        # the copy is uid 1000's, mode 600 in a directory of mode 700: opened up from inside, then read here
+        c="$PFX-restart-read"; CONTAINERS+=("$c")
+        docker run --rm --name "$c" --user 1000 --network none ${NOGPU[@]+"${NOGPU[@]}"} -v "$R_STORE:/s" \
+            --entrypoint /bin/chmod "$IMAGE" -R a+rwX /s >/dev/null 2>&1
+        if cp "$R_STORE/.oubliette/audit.log" "$vd/copy" 2>/dev/null; then
+            n=$(grep -acE '^MESA_AUDIT v1 \{.*"ev" *: *"session_start"' "$vd/copy")
+            [ "$n" = 3 ] || bad+="the copy on the volume has $n session_start lines, expected 3; "
+            verify_audit "$vd/log" "$vd/copy" "$vd/verify.out"; v=$?
+            runs=$(grep -ac '^checked ' "$vd/verify.out")
+            [ "$v" = 0 ] || bad+="verify-audit.py exits $v on the whole log and the copy ($(grep -a -m1 -E 'MISMATCH|rror' "$vd/verify.out" | flat 160)); "
+            [ "$runs" = 3 ] || bad+="verify-audit.py checked $runs forwarder runs, expected 3; "
+        else
+            bad+="the copy on the host directory could not be read; "
+        fi
+        n=$(grep -acE '^MESA_AUDIT v1 \{.*"detail" *: *"audit copy blocks on open"' "$vd/log")
+        [ "$n" = 0 ] || [[ $bad == *"blocks on open"* ]] || bad+="the last stop logged a tamper line 'audit copy blocks on open'; "
+        if [ -z "$bad" ]; then
+            record "$name" PASS "first start restart false; ${said}no beacon_gone, no 'audit copy blocks on open'; verify-audit.py exits 0 on the whole log (3 forwarder runs) and the copy on the volume (3 session_start lines)"
+        else
+            record "$name" FAIL "$bad" "$(grep -a '^MESA_AUDIT v1 {' "$vd/log" 2>/dev/null | grep -aE '"ev" *: *"(session_start|session_stop|beacon_gone|tamper)"' | tail -n 8 | cut -c1-220)"
+        fi
+    fi
+    docker logs "$R" > "$LOGDIR/$R.log" 2>&1; docker rm -f "$R" >/dev/null 2>&1
 fi
 
 # =============================================================================== summary

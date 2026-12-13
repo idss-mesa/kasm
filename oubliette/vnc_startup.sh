@@ -31,6 +31,13 @@ AUDIT_COPY=$AUDIT_COPY_DIR/audit.log
 OUB_USER=
 OUB_EXEC=
 STOP_REASON=startup_error
+COPY_BLOCKED=
+# A pipe nobody writes to: `read -t N -u $TICK` is a sleep without a process.
+exec {TICK}<> <(:)
+# The audit forwarder's heartbeat arrives on this pipe. A pipe, not a file in the
+# spool: the spool is the session user's, and PID 1 must not open anything there
+# while it watches (a FIFO, or a lease on a file, holds the opener).
+exec {HB}<> <(:)
 XVNC_PID=
 WM_PID=
 FWD_PID=
@@ -56,8 +63,44 @@ audit_emit() {  # event [key value]...
     done
     line="MESA_AUDIT v1 $line}"
     printf '%s\n' "$line"
-    # second copy on the working-directory volume: it outlives a container restart
-    [ -d "$AUDIT_COPY_DIR" ] && printf '%s\n' "$line" >> "$AUDIT_COPY" 2>/dev/null
+    copy_append "$line"
+    return 0
+}
+
+# Second copy on the working-directory volume: it outlives a container restart.
+# The session user owns that directory, and opening a FIFO put in the copy's
+# place blocks until someone reads it. PID 1 must never wait on that: its loop
+# below is what ends the session when the audit forwarder or Xvnc is gone. So
+# the append runs in a subshell that gets a second or two.
+running() {  # pid: a process that has not finished. Read from /proc: inside
+    # the EXIT trap bash has not reaped a finished child yet, and `kill -0`
+    # still succeeds for it.
+    local s
+    read -r s < "/proc/$1/stat" 2>/dev/null || return 1
+    s=${s##*) }
+    [ "${s%% *}" != Z ]
+}
+
+copy_append() {  # line
+    local w end=$((SECONDS + 2))
+    [ -d "$AUDIT_COPY_DIR" ] || return 0
+    ( [ ! -e "$AUDIT_COPY" ] || [ -f "$AUDIT_COPY" ] || exit 1
+      printf '%s\n' "$1" >> "$AUDIT_COPY" ) 2>/dev/null &
+    w=$!
+    # by the clock, not by counting waits: anyone in the session can write to
+    # TICK and make a wait return at once
+    while running "$w" && [ "$SECONDS" -lt "$end" ]; do
+        read -r -t 0.05 -u "$TICK" _
+    done
+    if running "$w"; then
+        kill -KILL "$w" 2>/dev/null
+        if [ -z "$COPY_BLOCKED" ]; then
+            COPY_BLOCKED=1
+            printf 'MESA_AUDIT v1 {"t":%s,"src":"init","ev":"tamper","user":"%s","exec_id":"%s","detail":"audit copy blocks on open"}\n' \
+                "$EPOCHSECONDS" "$OUB_USER" "$OUB_EXEC"
+        fi
+    fi
+    wait "$w" 2>/dev/null
     return 0
 }
 
@@ -127,7 +170,11 @@ audit_emit session_start variant "$OUB_VARIANT" version "$OUB_TAG" base "$OUB_BA
 # --- metrics beacon (unchanged MESA contract), in its own session so the --------
 # forwarder can drop the commands it runs
 if [ -x /usr/local/bin/mesa-metrics.sh ]; then
-    setsid /usr/local/bin/mesa-metrics.sh </dev/null &
+    # Nothing else runs yet, so a lock left in /tmp is a stale one (a container
+    # restarted in place keeps /tmp, and the beacon would take its own PID in
+    # that lock for another beacon).
+    rm -rf "${TMPDIR:-/tmp}/.mesa-metrics.lock"
+    setsid /usr/local/bin/mesa-metrics.sh </dev/null {TICK}>&- {HB}>&- &
     BEACON_PID=$!
     # Its start time goes to the forwarder with its PID: a session id alone
     # could be inherited by a later process once the beacon is gone. Read now,
@@ -178,7 +225,7 @@ start_kasmvnc() {
         -FreeKeyMappings -PreferBandwidth -DynamicQualityMin 4 -DynamicQualityMax 7 \
         -SendCutText 0 -AcceptCutText 0 -SendPrimary 0 \
         -AllowOverride AcceptPointerEvents \
-        -DLP_Log info || return 1
+        -DLP_Log info {TICK}>&- {HB}>&- || return 1
 
     local pidfile
     for pidfile in "$HOME"/.vnc/*:1.pid; do
@@ -199,26 +246,24 @@ xset s off >/dev/null 2>&1
 
 # --- desktop -----------------------------------------------------------------------
 start_window_manager() {
-    /usr/bin/startxfce4 --replace >> "$HOME/.xfce-session.log" 2>&1 &
+    /usr/bin/startxfce4 --replace >> "$HOME/.xfce-session.log" 2>&1 {TICK}>&- {HB}>&- &
     WM_PID=$!
 }
 start_window_manager
 
 # --- audit forwarder ---------------------------------------------------------------
-: > "$SPOOL/heartbeat"
 /usr/bin/python3 -I /opt/oubliette/bin/oubliette-audit \
     --user "$IPLANT_USER" --exec-id "$IPLANT_EXECUTION_ID" \
     --spool "$SPOOL" --xvnc-log "$XVNC_LOG" --copy "$AUDIT_COPY" \
-    --drop-sid "$BEACON_PID" --drop-start "$BEACON_START" &
+    --drop-sid "$BEACON_PID" --drop-start "$BEACON_START" \
+    --heartbeat-fd "$HB" {TICK}>&- &
 FWD_PID=$!
 
 echo "oubliette: session started for $IPLANT_USER (execution $IPLANT_EXECUTION_ID), ends after ${MAX_SESSION}s"
 
 # --- monitor -----------------------------------------------------------------------
-# Waits with a builtin: an external `sleep` every 3 s would itself be logged as a
-# command for the whole session.
-exec {TICK}<> <(:)
-hb_last=
+# Waits with a builtin (TICK, opened at the top): an external `sleep` every 3 s
+# would itself be logged as a command for the whole session.
 hb_changed=$SECONDS
 wm_restarts=0
 state_of() {  # process state letter from /proc/<pid>/stat, without forking
@@ -238,10 +283,11 @@ while :; do
     kill -0 "$FWD_PID" 2>/dev/null || die audit_forwarder_exited
     state_of "$FWD_PID"
     case $REPLY in T|t|Z|X) die audit_forwarder_stopped ;; esac
+    # One bounded read of the heartbeat pipe: whatever arrived since the last
+    # look counts as a beat. Nothing is opened here.
     hb=
-    read -r hb < "$SPOOL/heartbeat" 2>/dev/null || hb=
-    if [ "$hb" != "$hb_last" ]; then
-        hb_last=$hb
+    read -r -t 0.05 -N 4096 -u "$HB" hb 2>/dev/null
+    if [ -n "$hb" ]; then
         hb_changed=$SECONDS
     elif [ $((SECONDS - hb_changed)) -ge 30 ]; then
         die audit_forwarder_stalled

@@ -1,6 +1,6 @@
 {
   "name": "mesa-kasm-oubliette-agent",
-  "version": "1.0.0-2-agent",
+  "version": "1.0.0-3-agent",
   "description": "KASM Ubuntu Oubliette (Agent): the monitored Oubliette desktop (Ubuntu 24.04, KasmVNC) on one NVIDIA GPU, with Claude Code, Codex and OpenCode set up for a local model only (Ollama on loopback, model baked into the image). No sudo; clipboard and file transfer through the viewer are off; the screen is watermarked with the CyVerse username; commands and agent tool calls are logged to the analysis log; the session resets after 8 hours. The image gives deterrence and an audit record, not containment: https://github.com/idss-mesa/kasm/tree/main/oubliette",
   "attribution": "CyVerse MESA (https://github.com/idss-mesa/kasm), on the Kasm Technologies Ubuntu desktop image and KasmVNC",
   "type": "interactive",
@@ -8,7 +8,7 @@
   "restricted": false,
   "time_limit_seconds": 28800,
   "container": {
-    "image": {"name": "harbor.cyverse.org/vice/mesa-kasm-oubliette", "tag": "1.0.0-2-agent"},
+    "image": {"name": "harbor.cyverse.org/vice/mesa-kasm-oubliette", "tag": "1.0.0-3-agent"},
     "network_mode": "bridge",
     "working_directory": "/home/kasm-user/data-store",
     "uid": 1000,
