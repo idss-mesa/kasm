@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Oubliette session notice
+Comment=Shows the monitoring and data-handling notice at the start of the session
+Exec=/usr/local/bin/oubliette-notice
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

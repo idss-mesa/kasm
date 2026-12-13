@@ -1,0 +1,118 @@
+# Oubliette: Codex CLI requirements. Installed root-owned as
+# /etc/codex/requirements.toml by install-agents.sh (agent variant only).
+#
+# requirements.toml is Codex's admin-enforced layer: the user's
+# ~/.codex/config.toml, CODEX_HOME, project .codex/ and -c flags cannot relax
+# what is set here. Checked against Codex 0.164.0 (rust-v0.164.0 sources,
+# codex-rs/config/src/config_requirements.rs) and by running the binary.
+# The companion /etc/codex/managed_config.toml sets the values this file
+# constrains (model, web search, telemetry, the filesystem MCP server).
+#
+# install-agents.sh writes the build's model name (OUBLIETTE_MODEL) over the
+# default below.
+
+# The only model provider: the Ollama server inside this container. An exact
+# provider selection overrides user and session configuration, so the
+# conversation goes there whatever else is set, the built-in "openai" and
+# "--oss" providers included. It does not cover two things Codex does beside
+# the conversation: with --oss it first probes CODEX_OSS_BASE_URL (model list,
+# version, a pull request for the model name), and with --remote the TUI
+# connects to an app server. The launcher in /usr/local/bin refuses both
+# switches and routes anything else to a dead loopback proxy.
+model_provider = "oubliette"
+
+# No outbound convenience traffic. The image cannot block the network (that is
+# the platform's job, see PLATFORM.md); these keep Codex from trying.
+check_for_update_on_startup = false
+allowed_web_search_modes = ["disabled"]
+allow_remote_control = false
+allow_browser_and_computer_use = false
+allow_appshots = false
+
+# Only the hooks below run; user, project and plugin hooks are ignored.
+allow_managed_hooks_only = true
+
+# Codex's own bubblewrap sandbox is not offered: in
+# a container without unprivileged user namespaces every command fails with
+# "bwrap: No permissions to create new namespace", and where it does work a
+# sandboxed command cannot write the audit spool. Codex always adds
+# "read-only" to this list; "--sandbox read-only" stays selectable.
+allowed_sandbox_modes = ["danger-full-access"]
+
+additional_developer_instructions = """
+You are running inside a KASM Ubuntu Oubliette session, a monitored desktop for protected health information (PHI). \
+Treat every file as PHI. Do not use the network: do not try to reach another machine, install packages, \
+or send data anywhere, and do not look for a way around this. The model is local. \
+Every command and tool call is logged. Work under ~/workspace; results to keep go in ~/data-store.\
+"""
+
+[model_providers.oubliette]
+name = "Oubliette local model (Ollama)"
+base_url = "http://127.0.0.1:11434/v1"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+request_max_retries = 1
+stream_max_retries = 1
+
+[models.new_thread]
+model = "qwen3.5:9b"
+
+[feedback]
+enabled = false
+
+# Hosted surfaces that need openai.com or a browser are pinned off; hooks are
+# pinned on so "--disable hooks" cannot silence the audit hook.
+[features]
+hooks = true
+apps = false
+plugins = false
+remote_plugin = false
+plugin_sharing = false
+tool_suggest = false
+image_generation = false
+browser_use = false
+browser_use_external = false
+computer_use = false
+in_app_browser = false
+skill_mcp_dependency_install = false
+unbounded_connection_retries = false
+# Without this the interactive UI copies the Codex binary into
+# ~/.codex/packages and leaves a background app-server running.
+daemon_auto_start = false
+
+[marketplaces]
+restrict_to_allowed_sources = true
+
+# The one MCP server, pinned by command line. A server of another name, or
+# this name with another command or a URL, is disabled.
+[mcp_servers.filesystem.identity]
+command = { executable = "/usr/local/bin/mcp-server-filesystem", args = [{ match = "exact", value = "/home/kasm-user/workspace" }] }
+
+# Audit: one record per hooked tool call in /var/log/oubliette/events.log. The
+# PreToolUse hook exits 2 when the record cannot be written, which blocks the
+# call. Codex runs the command through a shell and treats any other failure
+# (hook missing, exit 1) as a warning and runs the tool, hence "|| exit 2".
+# It also runs the tool when the hook is still going at `timeout`, so the hook
+# is bounded from inside (10 s, killed) and a hang becomes a block as well.
+# Codex 0.164.0 has no PostToolUseFailure event; a failed call is reported
+# through PostToolUse, without its exit status.
+# Not hooked by Codex 0.164.0: write_stdin, the tool that sends input to a
+# program started earlier with exec_command. What is typed into a running
+# shell or interpreter that way is not recorded (README, "Known limits").
+[hooks]
+managed_dir = "/opt/oubliette/bin"
+
+[[hooks.PreToolUse]]
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/usr/bin/timeout -s KILL 10 /opt/oubliette/bin/audit-hook --src codex --phase pre || { echo 'oubliette: tool call blocked, the audit hook failed' >&2; exit 2; }"
+timeout = 15
+
+[[hooks.PostToolUse]]
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "/usr/bin/timeout -s KILL 10 /opt/oubliette/bin/audit-hook --src codex --phase post"
+timeout = 15

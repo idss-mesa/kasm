@@ -1,0 +1,17 @@
+Canned agent-hook payloads for oubliette/test-oubliette.sh (agent mode).
+
+File name: <src>-<phase>-<what>.json. The test replaces @ID@ with a unique tool
+use id and @SECRET@ with a unique marker, pipes the result into
+
+    /opt/oubliette/bin/audit-hook --src <src> --phase <phase>
+
+and requires one contract record in /var/log/oubliette/events.log (checked by
+tests/check-event.py) and then one MESA_AUDIT line, neither containing the
+marker: it stands in for file contents, edit strings, prompts and tool output.
+The checker is given the id and the marker as OUB_ID and OUB_SECRET in its
+environment, not as arguments: it runs inside the audited session, and an
+argument could be reported by the forwarder's /proc sweep.
+
+The claude-* files follow Claude Code's documented hook input. The codex-* files
+follow the fields the hook reads (tool_name, tool_use_id, tool_input.command as
+an argv list or a patch body); they were not captured from a running Codex.

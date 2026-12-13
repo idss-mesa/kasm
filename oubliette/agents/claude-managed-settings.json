@@ -1,0 +1,132 @@
+{
+  "requiredMinimumVersion": "2.1.285",
+  "allowedProviders": ["customEndpoint"],
+  "model": "qwen3.5:9b",
+  "availableModels": ["qwen3.5:9b"],
+  "enforceAvailableModels": true,
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:11434",
+    "ANTHROPIC_AUTH_TOKEN": "ollama",
+    "ANTHROPIC_API_KEY": "",
+    "HTTPS_PROXY": "http://127.0.0.1:9",
+    "HTTP_PROXY": "http://127.0.0.1:9",
+    "ALL_PROXY": "http://127.0.0.1:9",
+    "NO_PROXY": "127.0.0.1,localhost,::1",
+    "https_proxy": "http://127.0.0.1:9",
+    "http_proxy": "http://127.0.0.1:9",
+    "all_proxy": "http://127.0.0.1:9",
+    "no_proxy": "127.0.0.1,localhost,::1",
+    "ANTHROPIC_MODEL": "qwen3.5:9b",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "qwen3.5:9b",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "qwen3.5:9b",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "qwen3.5:9b",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL": "qwen3.5:9b",
+    "ANTHROPIC_SMALL_FAST_MODEL": "qwen3.5:9b",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "qwen3.5:9b",
+    "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "32768",
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "4096",
+    "CLAUDE_CODE_MAX_RETRIES": "2",
+    "CLAUDE_CODE_DISABLE_1M_CONTEXT": "1",
+    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+    "ENABLE_TOOL_SEARCH": "false",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_GROWTHBOOK": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "DISABLE_FEEDBACK_COMMAND": "1",
+    "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+    "DISABLE_UPDATES": "1",
+    "DISABLE_AUTOUPDATER": "1",
+    "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
+    "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+    "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+    "OTEL_METRICS_EXPORTER": "none",
+    "OTEL_LOGS_EXPORTER": "none",
+    "OTEL_TRACES_EXPORTER": "none"
+  },
+  "permissions": {
+    "deny": [
+      "WebFetch", "WebSearch",
+      "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "Monitor",
+      "SendMessage", "ListAgents", "Workflow", "ReportFindings",
+      "EnterWorktree", "ExitWorktree"
+    ],
+    "disableBypassPermissionsMode": "disable"
+  },
+  "disableAutoMode": "disable",
+  "allowManagedPermissionRulesOnly": true,
+  "allowManagedHooksOnly": true,
+  "allowManagedMcpServersOnly": true,
+  "allowedMcpServers": [
+    { "serverCommand": ["/usr/local/bin/mcp-server-filesystem", "/home/kasm-user/workspace"] }
+  ],
+  "disableClaudeAiConnectors": true,
+  "strictKnownMarketplaces": [],
+  "strictPluginOnlyCustomization": ["hooks", "mcp"],
+  "disableSideloadFlags": true,
+  "disableRemoteControl": true,
+  "enableArtifact": false,
+  "syncClaudeAiSkills": false,
+  "syncClaudeAiPlugins": false,
+  "crossSessionInbound": "refuse",
+  "disableDeepLinkRegistration": "disable",
+  "skipWebFetchPreflight": true,
+  "feedbackSurveyRate": 0,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/oubliette/bin/audit-hook",
+            "args": ["--src", "claude", "--phase", "pre"],
+            "timeout": 15,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/oubliette/bin/audit-hook",
+            "args": ["--src", "claude", "--phase", "post"],
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/oubliette/bin/audit-hook",
+            "args": ["--src", "claude", "--phase", "fail"],
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/oubliette/bin/audit-hook",
+            "args": ["--src", "claude", "--phase", "denied"],
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

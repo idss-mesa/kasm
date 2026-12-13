@@ -1,0 +1,93 @@
+# /etc/kasmvnc/kasmvnc.yaml — KASM Ubuntu Oubliette session policy (KasmVNC 1.3.4).
+#
+# Root-owned. vnc_startup.sh starts vncserver with
+#   -config /usr/share/kasmvnc/kasmvnc_defaults.yaml,/etc/kasmvnc/kasmvnc.yaml
+# so the user-writable ~/.vnc/kasmvnc.yaml (highest precedence by default) is
+# never read. The clipboard, override and DLP-log settings are also passed as
+# command-line flags there; this file and the flags must agree.
+#
+# Only keys that exist in 1.3.4: vncserver exits on an unknown key. The build
+# runs `vncserver -dry-run` against this file.
+
+# From the Kasm base image's own /etc/kasmvnc/kasmvnc.yaml, which this file
+# replaces. Both are needed: the defaults point at a key uid 1000 cannot read,
+# and `public_ip: auto` makes Xvnc query public STUN servers at start and exit
+# when none answers (which is every start once egress is restricted).
+desktop:
+  resolution:
+    width: 1280
+    height: 720
+  allow_resize: true
+  pixel_depth: 24
+network:
+  ssl:
+    pem_certificate: ${HOME}/.vnc/self.pem
+    pem_key: ${HOME}/.vnc/self.pem
+  udp:
+    public_ip: 127.0.0.1
+
+user_session:
+  # one viewer at a time; a new connection takes over
+  session_type: exclusive
+  new_session_disconnects_existing_exclusive_session: true
+  concurrent_connections_prompt: false
+  # seconds without keyboard or pointer input before the viewer is disconnected.
+  # The desktop and running jobs are not touched.
+  idle_timeout: 900
+
+runtime_configuration:
+  allow_client_to_override_kasm_server_settings: false
+  # Must stay true with this one entry. With false, vncserver passes no
+  # -AllowOverride and Xvnc's built-in default lets any X client in the session
+  # switch SendCutText/AcceptCutText back on.
+  allow_override_standard_vnc_server_settings: true
+  allow_override_list:
+    - pointer.enabled
+
+logging:
+  log_writer_name: all
+  log_dest: logfile
+  level: 30
+
+security:
+  brute_force_protection:
+    # KasmVNC has no login here (VICE's proxy authenticates), and every
+    # connection arrives from the proxy's address
+    blacklist_threshold: 0
+
+encoding:
+  max_frame_rate: 24
+
+data_loss_prevention:
+  clipboard:
+    delay_between_operations: none
+    server_to_client:
+      enabled: false
+      # 0 would mean unlimited; 1 byte is the floor if `enabled` is ever flipped
+      size: 1
+      primary_clipboard_enabled: false
+    client_to_server:
+      enabled: false
+      size: 1
+  watermark:
+    # Drawn by the browser over the stream: it marks photos and screenshots of
+    # the viewer, not screenshots taken inside the session. Mid-grey so that it
+    # reads on dark and on white windows alike.
+    #
+    # Xvnc 1.3.4 sends the watermark only together with a screen update: a viewer
+    # that connects to a still screen is unmarked until something changes. The
+    # image's panel clock shows seconds for that reason (see the Dockerfile),
+    # which keeps the gap to a second or two. The "%" in the template matters
+    # too: with it Xvnc re-sends the watermark on every update in a new second.
+    tint: 128,128,128,120
+    repeat_spacing: 160
+    text:
+      # ${NAME} is replaced by vncserver from its environment; vnc_startup.sh
+      # validates both values first. Time is UTC.
+      template: "${IPLANT_USER} ${IPLANT_EXECUTION_ID} %Y-%m-%d %H:%M UTC"
+      font: auto
+      font_size: 22
+      angle: -25
+  logging:
+    # never `verbose`: that writes keystrokes and clipboard contents to the log
+    level: info

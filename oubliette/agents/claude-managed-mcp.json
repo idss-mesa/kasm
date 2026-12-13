@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "type": "stdio",
+      "command": "/usr/local/bin/mcp-server-filesystem",
+      "args": ["/home/kasm-user/workspace"],
+      "env": {}
+    }
+  }
+}

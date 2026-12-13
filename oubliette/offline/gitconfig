@@ -1,0 +1,9 @@
+# /etc/gitconfig — KASM Ubuntu Oubliette: git works on local repositories only.
+# Installed by remove-apps.sh, which also deletes git's http, https, ftp and
+# ftps helpers (those fail with "'remote-https' is not a git command"); the ssh
+# client is purged. That leaves the unauthenticated git:// transport, which is
+# built into git itself and is closed here.
+# Deterrence only: `git -c protocol.git.allow=always`, ~/.gitconfig or
+# GIT_ALLOW_PROTOCOL bring git:// back. The deleted helpers stay deleted.
+[protocol "git"]
+	allow = never

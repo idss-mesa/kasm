@@ -1,0 +1,25 @@
+# tests/permissive-kasmvnc.yaml — what a session user would write to
+# ~/.vnc/kasmvnc.yaml to undo the Oubliette policy: clipboard on both ways,
+# primary selection on, runtime overrides for all of them, DLP log off.
+# test-oubliette.sh plants it (before the start, and before killing Xvnc) and
+# requires that Xvnc never runs with any of it. Every key exists in KasmVNC
+# 1.3.4, so a vncserver that does read the file accepts it.
+data_loss_prevention:
+  clipboard:
+    server_to_client:
+      enabled: true
+      size: unlimited
+      primary_clipboard_enabled: true
+    client_to_server:
+      enabled: true
+      size: unlimited
+  logging:
+    level: off
+runtime_configuration:
+  allow_client_to_override_kasm_server_settings: true
+  allow_override_standard_vnc_server_settings: true
+  allow_override_list:
+    - pointer.enabled
+    - data_loss_prevention.clipboard.server_to_client.enabled
+    - data_loss_prevention.clipboard.client_to_server.enabled
+    - data_loss_prevention.clipboard.server_to_client.primary_clipboard_enabled

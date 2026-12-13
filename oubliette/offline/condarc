@@ -1,0 +1,7 @@
+# /etc/conda/.condarc — KASM Ubuntu Oubliette: conda and mamba work offline.
+# Installed by remove-apps.sh (agent variant: the :gpu base has /opt/conda).
+# This is the first file conda reads; "#!final" stops later files from
+# changing the value. See offline/README-offline.md for what still overrides it.
+offline: true  #!final
+auto_update_conda: false
+notify_outdated_conda: false

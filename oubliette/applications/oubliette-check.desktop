@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Oubliette Check
+Comment=Show the monitoring and data-loss-prevention policy this session is running under
+Exec=xfce4-terminal --title "Oubliette Check" -x bash -c "oubliette-check; echo; read -rp 'Press Enter to close ' _"
+Icon=security-high
+Terminal=false
+Categories=System;Security;
