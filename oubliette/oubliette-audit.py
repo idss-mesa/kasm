@@ -51,6 +51,7 @@ MAX_CMD = 1500            # characters of a command line kept
 MAX_LINE = 3900           # bytes per emitted line: one atomic pipe write
 POLL = 0.5
 READ_BUDGET = 8 << 20     # bytes taken from one file per cycle
+SPILL_MAX = 200 << 20     # bytes of rate-limited records the copy takes; then the log again
 
 EXEC_RE = re.compile(
     r"^OUB1 (\d+\.\d+) pid=(\d+) ppid=(\d+) sid=(\d+) tty=(\S*) exe=(.*?) cwd=(.*?) cmd=(.*)$", re.S)
@@ -65,6 +66,16 @@ HTTP_RE = re.compile(r'websocket \d+: \S+ \S+ \S+ "(GET|POST|PUT|DELETE|HEAD) (\
 
 EVENT_KEYS = ("t", "src", "ev", "phase", "tool", "id", "path", "cmd", "status")
 EVENT_SRCS = ("claude", "codex", "opencode")
+
+
+def proc_start(pid):
+    """Start time of a process in clock ticks since boot, as text; "" if it is gone."""
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            stat = f.read().decode("utf-8", "replace")
+        return stat[stat.rindex(")") + 2:].split()[19]
+    except (OSError, ValueError, IndexError):
+        return ""
 
 
 def clip(s, budget):
@@ -150,13 +161,18 @@ class Forwarder:
         self.suppressed_since = None
         self.startup = 0
         self.startup_done = False
-        self.counts = {"cmd": 0, "tool": 0, "conn": 0, "suppressed": 0}
+        self.counts = {"cmd": 0, "tool": 0, "conn": 0, "suppressed": 0, "unrecorded": 0}
         self.last = None            # last command record, for collapsing repeats
         self.seen = {}              # pid -> last time snoopy/bash reported it
         self.procs = {}             # pid -> starttime, from the sweep
         self.swept = False
         self.copy_fd = None
         self.copy_retry = 0.0
+        self.spilled = 0            # rate-limited records written to the copy, this summary
+        self.on_log = 0             # ... that went to the container log after all
+        self.unrecorded = 0         # ... that could not be written anywhere
+        self.spill_bytes = 0
+        self.beacon_sid = a.drop_sid if a.drop_sid and a.drop_start else 0
         self.followers = {
             "exec": Follower(os.path.join(a.spool, "exec.log")),
             "bash": Follower(os.path.join(a.spool, "bash.log")),
@@ -167,6 +183,14 @@ class Forwarder:
 
     # ---- output -------------------------------------------------------------
     def emit(self, src, ev, **fields):
+        data = self.build(src, ev, fields)
+        try:
+            os.write(1, data)
+        except OSError:
+            pass
+        self._copy(data)
+
+    def build(self, src, ev, fields):
         self.seq += 1
         rec = {"t": round(time.time(), 3), "seq": self.seq, "user": self.a.user,
                "exec_id": self.a.exec_id, "src": src, "ev": ev}
@@ -192,23 +216,21 @@ class Forwarder:
             else:
                 rec = {k: rec[k] for k in ("t", "seq", "user", "exec_id", "src", "ev", "cut")}
                 line = "MESA_AUDIT v1 " + json.dumps(rec, separators=(",", ":"))
-        data = (line + "\n").encode()
-        try:
-            os.write(1, data)
-        except OSError:
-            pass
-        self._copy(data)
+        return (line + "\n").encode()
 
     def _copy(self, data):
+        """Append to the working-directory copy; False when it could not be written."""
         if not self.a.copy or time.monotonic() < self.copy_retry:
-            return
+            return False
         try:
             if self.copy_fd is None:
                 self.copy_fd = os.open(self.a.copy, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
             os.write(self.copy_fd, data)
+            return True
         except OSError:
-            # a full or read-only working directory: drop the copy for a while,
-            # the container log is the record
+            # a full or read-only working directory: leave the copy alone for a
+            # while. Ordinary records are on the container log already, and
+            # rate-limited ones fall back to it (see command())
             if self.copy_fd is not None:
                 try:
                     os.close(self.copy_fd)
@@ -216,6 +238,23 @@ class Forwarder:
                     pass
             self.copy_fd = None
             self.copy_retry = time.monotonic() + 30
+            return False
+
+    # ---- the beacon's session ------------------------------------------------
+    def beacon(self):
+        """True while the metrics beacon PID 1 started is still that process.
+
+        Its commands are dropped by session id. A session id is a PID, and a
+        PID is reused once the session is gone, so the id alone would let a
+        later session of the user's own inherit the exemption."""
+        if not self.beacon_sid:
+            return False
+        if proc_start(self.beacon_sid) == self.a.drop_start:
+            return True
+        self.beacon_sid = 0
+        self.emit("audit", "beacon_gone", detail="the metrics beacon is no longer running; "
+                  "its session is no longer left out of the command record")
+        return False
 
     # ---- command records: start-up summary, repeats, rate limit -------------
     def command(self, src, pid, cmd, **fields):
@@ -232,11 +271,28 @@ class Forwarder:
         self.tokens = min(BUCKET_SIZE, self.tokens + (now - self.refilled) * BUCKET_RATE)
         self.refilled = now
         if self.tokens < 1:
+            # Over the limit: never dropped. The whole record goes to the
+            # working-directory copy only, which keeps a burst off the container
+            # log. When the copy cannot take it (not writable, or spill_max bytes
+            # of such records are in it already) the container log gets it after
+            # all: a burst cannot be used to run a command unrecorded, at the
+            # price of a noisy log in exactly those two cases.
             name = fields.get("exe") or cmd.split(" ", 1)[0]
             self.suppressed[name] = self.suppressed.get(name, 0) + 1
             self.counts["suppressed"] += 1
             if self.suppressed_since is None:
                 self.suppressed_since = now
+            data = self.build(src, "cmd", dict(fields, pid=pid, cmd=cmd, limited=True))
+            if self.spill_bytes < self.a.spill_max and self._copy(data):
+                self.spill_bytes += len(data)
+                self.spilled += 1
+                return
+            try:
+                os.write(1, data)
+                self.on_log += 1
+            except OSError:
+                self.unrecorded += 1
+                self.counts["unrecorded"] += 1
             return
         self.tokens -= 1
         self.counts["cmd"] += 1
@@ -255,10 +311,12 @@ class Forwarder:
         if not force and now - self.suppressed_since < 60:
             return
         top = sorted(self.suppressed.items(), key=lambda kv: -kv[1])[:8]
-        self.emit("audit", "suppressed", n=sum(self.suppressed.values()),
+        self.emit("audit", "suppressed", n=sum(self.suppressed.values()), distinct=len(self.suppressed),
+                  in_copy=self.spilled, on_log=self.on_log, unrecorded=self.unrecorded,
                   top=[{"exe": clip(k, 300), "n": v} for k, v in top])
         self.suppressed = {}
         self.suppressed_since = None
+        self.spilled = self.on_log = self.unrecorded = 0
 
     # ---- inputs ----------------------------------------------------------------
     def on_exec(self, line):
@@ -268,7 +326,7 @@ class Forwarder:
         _, pid, ppid, sid, tty, exe, cwd, cmd = m.groups()
         pid, sid = int(pid), int(sid)
         self.seen[pid] = time.monotonic()
-        if sid == self.a.drop_sid and sid:
+        if sid and sid == self.beacon_sid and self.beacon():
             return                      # the metrics beacon's own date/awk/sleep
         self.command("exec", pid, cmd.replace("\n", "\\n"), ppid=int(ppid), exe=exe, cwd=cwd,
                      tty=None if tty == "(none)" else tty)
@@ -366,7 +424,7 @@ class Forwarder:
             current[pid] = start
             if self.procs.get(pid) == start:
                 continue
-            if not self.swept or (sid == self.a.drop_sid and sid):
+            if not self.swept or (sid and sid == self.beacon_sid and self.beacon()):
                 continue                # first pass is the baseline; beacon children
             if now - self.seen.get(pid, -1e9) < 60:
                 continue                # already reported by snoopy or the bash layer
@@ -426,6 +484,7 @@ class Forwarder:
                 self.flush_repeat()
             self.flush_suppressed()
             if now >= next_hb:
+                self.beacon()           # notices a dead beacon within a heartbeat
                 hb += 1
                 try:
                     fd = os.open(hb_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -448,7 +507,14 @@ def main():
     p.add_argument("--spool", default="/var/log/oubliette")
     p.add_argument("--xvnc-log", required=True)
     p.add_argument("--copy", default="")
-    p.add_argument("--drop-sid", type=int, default=0)
+    p.add_argument("--drop-sid", type=int, default=0,
+                   help="session id of the metrics beacon: its commands are not recorded")
+    p.add_argument("--drop-start", default="",
+                   help="start time of that process (field 22 of /proc/<pid>/stat); "
+                        "without it nothing is left out")
+    p.add_argument("--spill-max", type=int, default=SPILL_MAX,
+                   help="bytes of rate-limited records written to the copy only; past that "
+                        "they go to the container log (the tests set it low)")
     fwd = Forwarder(p.parse_args())
     while True:
         try:

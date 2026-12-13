@@ -5,7 +5,7 @@ version = 1.0.0
 # image revision of this version: bump it for EVERY rebuild that is pushed (new
 # base digest, any change). A pushed tag is never overwritten: `push` refuses, and
 # the DE tool version is the full tag, so a rebuild is a new tool version.
-image_rev ?= 1
+image_rev ?= 2
 repo = harbor.cyverse.org/vice/mesa-kasm-oubliette
 kasm_repo = harbor.cyverse.org/vice/mesa-kasm
 

@@ -35,6 +35,7 @@ XVNC_PID=
 WM_PID=
 FWD_PID=
 BEACON_PID=0
+BEACON_START=
 
 # --- audit lines from PID 1 ---------------------------------------------------
 json_str() {  # escape for a JSON string; control characters become spaces
@@ -128,6 +129,14 @@ audit_emit session_start variant "$OUB_VARIANT" version "$OUB_TAG" base "$OUB_BA
 if [ -x /usr/local/bin/mesa-metrics.sh ]; then
     setsid /usr/local/bin/mesa-metrics.sh </dev/null &
     BEACON_PID=$!
+    # Its start time goes to the forwarder with its PID: a session id alone
+    # could be inherited by a later process once the beacon is gone. Read now,
+    # while the PID cannot have been reused (nothing of the user's runs yet).
+    if read -r _stat 2>/dev/null < "/proc/$BEACON_PID/stat"; then
+        read -ra _f <<<"${_stat##*) }"
+        BEACON_START=${_f[19]:-}
+    fi
+    unset _stat _f
 fi
 
 # --- per-user files --------------------------------------------------------------
@@ -200,7 +209,7 @@ start_window_manager
 /usr/bin/python3 -I /opt/oubliette/bin/oubliette-audit \
     --user "$IPLANT_USER" --exec-id "$IPLANT_EXECUTION_ID" \
     --spool "$SPOOL" --xvnc-log "$XVNC_LOG" --copy "$AUDIT_COPY" \
-    --drop-sid "$BEACON_PID" &
+    --drop-sid "$BEACON_PID" --drop-start "$BEACON_START" &
 FWD_PID=$!
 
 echo "oubliette: session started for $IPLANT_USER (execution $IPLANT_EXECUTION_ID), ends after ${MAX_SESSION}s"

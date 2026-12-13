@@ -22,13 +22,13 @@ On CyVerse VICE as it runs today, an image cannot do any of the following. Each 
 
 | | User | Agent |
 | --- | --- | --- |
-| Image | `harbor.cyverse.org/vice/mesa-kasm-oubliette:1.0.0-1` | `harbor.cyverse.org/vice/mesa-kasm-oubliette:1.0.0-1-agent` |
+| Image | `harbor.cyverse.org/vice/mesa-kasm-oubliette:1.0.0-2` | `harbor.cyverse.org/vice/mesa-kasm-oubliette:1.0.0-2-agent` |
 | Base, pinned by digest in the [Makefile](Makefile) | `mesa-kasm:latest` (CPU) | `mesa-kasm:gpu` |
 | AI agents | none: the agent CLIs, their configs and the MCP servers are removed | Claude Code, Codex and OpenCode in a root-owned prefix, set up for a local model only |
 | Model | none | one model baked into the image, served by Ollama on `127.0.0.1:11434` |
 | GPU | no | one NVIDIA GPU |
 | Built and pushed from | CI ([harbor-oubliette.yml](../.github/workflows/harbor-oubliette.yml)) or any Docker host | the GPU build host only |
-| DE tool (name / version) | `mesa-kasm-oubliette` / `1.0.0-1` | `mesa-kasm-oubliette-agent` / `1.0.0-1-agent` |
+| DE tool (name / version) | `mesa-kasm-oubliette` / `1.0.0-2` | `mesa-kasm-oubliette-agent` / `1.0.0-2-agent` |
 | DE app | **KASM Ubuntu Oubliette** | **KASM Ubuntu Oubliette (Agent)** |
 
 Uncompressed, as built on the GPU host: the user image is 17.8 GB, the agent image 36.2 GB (the GPU base plus one 6.5 GB model layer).
@@ -73,7 +73,7 @@ Every **Enforced** row has a check in [test-oubliette.sh](test-oubliette.sh), na
 Every record is one line on the container's standard output, which is the analysis log:
 
 ```
-MESA_AUDIT v1 {"t":1797096085,"src":"init","ev":"session_start","user":"<cyverse-user>","exec_id":"<execution-id>","variant":"agent","version":"1.0.0-1-agent","base":"harbor.cyverse.org/vice/mesa-kasm@sha256:df13...","restart":"false","max_session_s":"28800","policy":"clipboard=off primary=off client_override=off watermark=user+execution_id dlp_log=info idle_disconnect_s=900 viewers=1"}
+MESA_AUDIT v1 {"t":1797096085,"src":"init","ev":"session_start","user":"<cyverse-user>","exec_id":"<execution-id>","variant":"agent","version":"1.0.0-2-agent","base":"harbor.cyverse.org/vice/mesa-kasm@sha256:df13...","restart":"false","max_session_s":"28800","policy":"clipboard=off primary=off client_override=off watermark=user+execution_id dlp_log=info idle_disconnect_s=900 viewers=1"}
 MESA_AUDIT v1 {"t":1797096513.566,"seq":5,"user":"<cyverse-user>","exec_id":"<execution-id>","src":"bash","ev":"cmd","pid":1190,"cmd":"bash -c ls -la /data-store","ppid":1163,"kind":"exec"}
 MESA_AUDIT v1 {"t":1797096129.974,"seq":75,"user":"<cyverse-user>","exec_id":"<execution-id>","src":"claude","ev":"tool","phase":"denied","tool":"WebFetch","id":"toolu_...","cmd":"https://example.invalid/"}
 MESA_AUDIT v1 {"t":1797096519,"src":"init","ev":"session_stop","user":"<cyverse-user>","exec_id":"<execution-id>","reason":"audit_forwarder_stopped","uptime_s":"23"}
@@ -102,7 +102,7 @@ Common fields: `t` (epoch seconds), `user` (`IPLANT_USER`), `exec_id` (`IPLANT_E
 | `xvnc` | `policy_violation` | Xvnc log | `direction`, `n`, `unit`: a clipboard transfer went through although the policy disables it; the session ends |
 | `xvnc` | `dlp` | Xvnc log | `detail`: any other line of KasmVNC's DLP log, up to 300 characters |
 | `claude`, `codex`, `opencode` | `tool` | agent hooks | `phase` (`pre`, `post`, `fail`, `denied`), `tool`, `id`, `path`, `cmd`, `status` |
-| `audit` | `forwarder_start`, `startup_summary`, `session_state`, `suppressed`, `tamper`, `bad_event`, `forwarder_error` | forwarder | see below |
+| `audit` | `forwarder_start`, `startup_summary`, `session_state`, `suppressed`, `beacon_gone`, `tamper`, `bad_event`, `forwarder_error` | forwarder | see below |
 
 `session_stop` reasons: `signal` (the analysis was stopped), `max_session`, `xvnc_exited`, `audit_forwarder_exited`, `audit_forwarder_stopped`, `audit_forwarder_stalled`, `policy_violation`, `window_manager_loop`, and the startup failures `no_audit_spool`, `no_certificate`, `no_password_file`, `xvnc_start_failed`, `xvnc_log_missing`.
 
@@ -121,9 +121,9 @@ PID 1 prints its own lines. Everything else goes through one long-lived forwarde
 The forwarder keeps the volume down so that the Portal's Usage charts and Logs tab keep working:
 
 - Commands run in the first 15 seconds (the desktop starting) are counted in `startup_summary`, not listed.
-- The beacon's own commands are dropped. The beacon runs in its own session, and records with that session id are skipped.
+- The beacon's own commands are dropped. The beacon runs in its own session, and records with that session id are skipped for as long as the beacon PID 1 started is still that same process (PID and start time). When it is gone the forwarder emits `beacon_gone` and skips nothing, so a later session that happens to get the same id is recorded like any other.
 - An identical command repeated within 2 seconds becomes one `cmd_repeat` with a count.
-- Command records are rate-limited to a burst of 300, refilled at one every 2 seconds. Beyond that the forwarder emits `suppressed` with the number dropped and the most frequent programs.
+- Command records on the container log are rate-limited to a burst of 300, refilled at one every 2 seconds. A record over the limit is never dropped. It is written in full, marked `"limited":true`, to the working-directory copy only. When the copy cannot take it (it is not writable, or 200 MB of such records are in it since the forwarder started) the record goes to the container log after all, so in those two cases the log gets noisy and the kubelet may rotate older lines away sooner. The forwarder then emits `suppressed` with the number of records (`n`), where they went (`in_copy`, `on_log`; `unrecorded` counts a record that could be written to neither and should always be 0), the number of different programs (`distinct`) and the eight most frequent (`top`). On the container log, records kept only in the copy show as a gap in `seq`.
 - `session_state` (uptime and counters) is emitted every 10 minutes, so any surviving window of the log carries the user and execution id.
 - `tamper` is emitted when a spool file is removed, replaced or truncated.
 
@@ -197,13 +197,13 @@ The build needs the network (hashed wheels from PyPI, `snoopy` from apt, the Oll
 
 [test-oubliette.sh](test-oubliette.sh) `IMAGE [user|agent]` starts the image as VICE does (UID 1000, `IPLANT_USER`, plain HTTP on 6901) and checks:
 
-- **static** (no desktop, as UID 1000, no network): the sandbox assertions; every removed program is absent; policy files are root-owned and not writable; the audit spool and the home belong to UID 1000; snoopy and the bash layer each record a command; npm, pip, conda, Go and git are offline; `cyverse-login`'s Python, `gocmd` and the analysis Python work; `/etc/motd` names nothing that was removed; no shipped script calls `curl` or `wget`.
+- **static** (no desktop, as UID 1000, no network): the sandbox assertions; every removed program is absent; policy files are root-owned and not writable; the audit spool and the home belong to UID 1000; snoopy and the bash layer each record a command; the forwarder, run by hand on scratch spools, leaves out the beacon's commands only while the beacon is that same process, and never drops a rate-limited record (copy full, unwritable or capped); npm, pip, conda, Go and git are offline; `cyverse-login`'s Python, `gocmd` and the analysis Python work; `/etc/motd` names nothing that was removed; no shipped script calls `curl` or `wget`.
 - **refusal:** a missing or malformed `IPLANT_USER` or `IPLANT_EXECUTION_ID` (nine cases) exits with code 64 and leaves a `refusal` line that does not repeat the rejected value.
 - **running:** `GET /` answers over plain HTTP; a file in `~/Downloads` is not served; the only listeners are 6901 and, on the agent image, loopback 11434; Xvnc's arguments carry the policy; `session_start` and the metrics beacon both appear; nothing runs as root; `oubliette-check` agrees. A second desktop with `--network none` answers without a STUN lookup. `docker stop` leaves `session_stop`.
 - **hostile:** started with `VNC_RESOLUTION='1280x720 -AcceptCutText 1'`, `KASM_VNC_PATH`, `LD_PRELOAD`, `VNCOPTIONS`, `BASH_ENV`, `PATH`, `OLLAMA_*` and similar, with a permissive `~/.vnc/kasmvnc.yaml` planted, with `OUBLIETTE_MAX_SESSION=999999` and with a command after the image name: Xvnc's arguments are those of a clean start, none of the values reach the desktop, the session limit is the baked one and the command does not run.
-- **audit:** a marker run in a desktop terminal, typed at a prompt, by `bash -c`, by `/bin/sh -c`, by a Python subprocess and by Node children each reaches an audit line; so do a program at a 3800-character path and one in a directory with a long non-ASCII name; every audit line is one JSON object.
+- **audit:** a marker run in a desktop terminal, typed at a prompt, by `bash -c`, by `/bin/sh -c`, by a Python subprocess and by Node children each reaches an audit line; so do a program at a 3800-character path and one in a directory with a long non-ASCII name; every audit line is one JSON object. In a desktop of its own, a burst of 400 commands past the rate limit is recorded in full, the over-limit ones in the working-directory copy.
 - **idle:** an untouched desktop adds no audit lines for a minute.
-- **tamper** (one container each): a permissive `~/.vnc/kasmvnc.yaml` plus killing Xvnc ends the container without a permissive restart; killing the forwarder, stopping it, and blocking its heartbeat each end it; a clipboard-transfer line in the Xvnc log ends it, a refused-paste line is reported and does not; switching the clipboard on from inside the session changes nothing; killing the window manager restarts the desktop only; the session ends at a shortened `OUBLIETTE_MAX_SESSION`.
+- **tamper** (one container each): a permissive `~/.vnc/kasmvnc.yaml` plus killing Xvnc ends the container without a permissive restart; killing the forwarder, stopping it, and blocking its heartbeat each end it; a clipboard-transfer line in the Xvnc log ends it, a refused-paste line is reported and does not; switching the clipboard on from inside the session changes nothing; killing the metrics beacon is reported (`beacon_gone`) and the session goes on; killing the window manager restarts the desktop only; the session ends at a shortened `OUBLIETTE_MAX_SESSION`.
 - **agent** (no GPU needed): launchers and managed configuration are root-owned and point at loopback only; the hook blocks when it cannot write and is bounded in time; the Codex launcher refuses `--oss`, `--local-provider` and `--remote`; OpenCode ignores a project's `opencode.json`; canned tool events piped into the hook produce audit lines with no content; Ollama lists the baked model with cloud disabled, refuses a pull and refuses `:cloud` models; each agent, given a prompt, fails on the loopback endpoint and nowhere else (Codex's error names no endpoint, so its check is reported as SKIP).
 - **gpu** (agent, `GPU=<index>`): one prompt per agent against the local model produces a tool-call audit event. It is retried three times and reported as SKIP, not FAIL, when the model never emits a tool call.
 
@@ -213,16 +213,16 @@ The exit status is the number of failed checks. Not covered by the test: two vie
 
 | Image | Checks | Passed | Failed | Skipped | Time |
 | --- | --- | --- | --- | --- | --- |
-| `1.0.0-1` (user) | 62 | 62 | 0 | 0 | 3 min 26 s |
-| `1.0.0-1-agent`, `GPU=2` | 88 | 87 | 0 | 1 | 8 min 26 s |
+| `1.0.0-2` (user) | 66 | 66 | 0 | 0 | 5 min 34 s |
+| `1.0.0-2-agent`, `GPU=2` | 92 | 91 | 0 | 1 | 12 min 39 s |
 
-The skip is the Codex endpoint check described above. All three agents produced a tool-call audit event on the first prompt against `qwen3.5:9b`. Neither image has been run on VICE.
+The skip is the Codex endpoint check described above. All three agents produced a tool-call audit event on the first prompt against `qwen3.5:9b`. Revision 1 passed the suite as it stood then (62 and 88 checks) and fails the checks added since for the rate limit and the beacon. Neither image has been run on VICE.
 
 **CI.** [harbor-oubliette.yml](../.github/workflows/harbor-oubliette.yml) is manual (Actions → harbor-oubliette → Run workflow) and builds the **user variant only**. It takes the tag, the base digest and the session limit from the Makefile, so a CI build and `make build` produce the same image, and prints a warning when `mesa-kasm:latest` has moved past the pinned digest. It stops if the tag is already on Harbor or if `de/tool-user.json` does not name that tag, builds with the runner's default Docker driver, runs `test-oubliette.sh` on the built image and pushes only when it passes. The Harbor login happens after the test, directly before the push, and the third-party actions are pinned by commit. It has not been run on GitHub yet. The agent image is the GPU base plus the model and needs a GPU to test, so it is built, tested and pushed from the GPU build host, as `:gpu` and `grime_ai` are. [security.yml](../.github/workflows/security.yml) lints `oubliette/Dockerfile` with hadolint on pull requests and scans both published Oubliette tags with trivy weekly. The scan reads the tags from `make print-tag` and `print-tag-agent`, so it follows `image_rev`. Both workflows need the `HARBOR_USERNAME` and `HARBOR_PASSWORD` repository secrets.
 
 ## Image revisions
 
-The tag is `<version>-<image_rev>`, with `-agent` appended for the agent image. `1.0.0-1` is the first build of version 1.0.0.
+The tag is `<version>-<image_rev>`, with `-agent` appended for the agent image. `1.0.0-1` is the first build of version 1.0.0. It was pushed and then superseded by `1.0.0-2` before any DE tool named it: in revision 1 the forwarder itself left commands out of the record in two cases, a burst past the rate limit and a session that inherited the metrics beacon's exemption, and revision 2 records both. What the session user can do to the record afterwards (point 3) is unchanged. Use revision 2.
 
 - **Bump `image_rev` in the Makefile for every rebuild that is pushed**, whatever the reason: a new base digest, a changed script, a new model digest.
 - **Never overwrite a pushed tag.** A DE tool names a tag, and VICE pulls the image at every launch, so a tag that moves changes the app without anyone editing it. `make push`, `make push-agent` and the CI workflow refuse when the tag is already on Harbor, and also when the lookup fails for any reason other than "not found". Nothing on Harbor refuses yet; a tag-immutability rule is requested in [PLATFORM.md](PLATFORM.md).
@@ -245,9 +245,9 @@ To move to a new Oubliette version, change `version` in the Makefile and set `im
 | | User | Agent |
 | --- | --- | --- |
 | DE app | **KASM Ubuntu Oubliette** | **KASM Ubuntu Oubliette (Agent)** |
-| Tool (name / version) | `mesa-kasm-oubliette` / `1.0.0-1` | `mesa-kasm-oubliette-agent` / `1.0.0-1-agent` |
+| Tool (name / version) | `mesa-kasm-oubliette` / `1.0.0-2` | `mesa-kasm-oubliette-agent` / `1.0.0-2-agent` |
 | Spec | [de/tool-user.json](de/tool-user.json) | [de/tool-agent.json](de/tool-agent.json) |
-| Image tag | `1.0.0-1` | `1.0.0-1-agent` |
+| Image tag | `1.0.0-2` | `1.0.0-2-agent` |
 | Resources | up to 8 cores, 4–16 GiB | 4–8 cores, 16–32 GiB, 1 × NVIDIA A16, 2 GiB `/dev/shm` |
 | Created through | `POST /tools` (any account): the tool is **private** | `POST /admin/tools` (DE admin): the tool is **public at once** |
 | Time limit | 8 h (`time_limit_seconds: 28800`) | 8 h |

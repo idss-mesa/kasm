@@ -16,6 +16,9 @@
 #   TAMPER_WAIT=<s>    how long a tampered session may take to end (30)
 #   STALL_WAIT=<s>     the same for a heartbeat that stopped changing: PID 1 gives
 #                      the forwarder 30 s before it calls it stalled (60)
+#   FLOOD_N=<n> FLOOD_WAIT=<s>   commands in the flood (400: more than the 300 the
+#                      rate limit lets through at once) and how long its
+#                      `suppressed` summary may take (90; it comes after 60 s)
 #   AGENT_TIMEOUT=<s> PROMPT_TIMEOUT=<s>   per agent call without / with a model (90, 300)
 #   PULL_MODEL=<name>  small model that is NOT baked, for the pull check (qwen3:0.6b)
 #   SHM_SIZE=<size>    /dev/shm of the desktops (user 64m: the DE tool has no shm
@@ -31,7 +34,17 @@
 #             home owned by uid 1000; snoopy and the bash layer record a command and
 #             stay invisible to scripts; npm, pip, conda, Go and git are offline;
 #             the Data Store tools and the analysis Python work; /etc/motd names
-#             nothing that was removed; no shell script still calls curl or wget
+#             nothing that was removed; the shipped forwarder, run on a scratch
+#             spool, leaves out the commands of the beacon's session only while
+#             --drop-sid still is the process that started at --drop-start
+#             (another start time, the process gone, or no --drop-start: one
+#             beacon_gone line where there was a beacon, and everything
+#             recorded); fed a burst over its rate limit with a copy that
+#             fails every write, one that cannot be opened and one capped by
+#             --spill-max, it records every command (on stdout where the copy
+#             cannot take it, marked limited), leaves no gap in seq, and its
+#             `suppressed` summary adds up (n = in_copy + on_log, unrecorded 0);
+#             no shell script still calls curl or wget
 #   refusal   a missing or malformed IPLANT_USER / IPLANT_EXECUTION_ID ends the
 #             container with exit code 64 and a `refusal` MESA_AUDIT line of the
 #             expected reason that does not repeat the rejected value; of the two
@@ -44,7 +57,7 @@
 #             (agent: plus 127.0.0.1:11434); Xvnc's argv from /proc carries the
 #             policy, the session settings and -NeverShared 1 -DisconnectClients 1
 #             (one viewer); session_start names the user and execution id; one metrics
-#             beacon and its lines; one forwarder; nothing runs as root;
+#             beacon and its lines, and no beacon_gone; one forwarder; nothing runs as root;
 #             oubliette-check agrees. A second desktop with --network none (its
 #             hostname mapped to loopback, or KasmVNC's vncserver will not start)
 #             answers, probed from inside, without a STUN lookup, and an empty
@@ -67,8 +80,16 @@
 #             a program at a 3800-character path and one in a 1450-byte CJK
 #             directory (records that overflow a log line unless shortened);
 #             every MESA_AUDIT line is one JSON object, also for those two and
-#             for a command with quotes, a tab and a newline
-#   idle      an untouched session adds at most IDLE_MAX MESA_AUDIT lines in IDLE_WINDOW s
+#             for a command with quotes, a tab and a newline. In a desktop of
+#             its own, FLOOD_N distinct commands in one burst and then one more:
+#             the `suppressed` summary accounts for every command kept off the
+#             container log (in_copy equals n, on_log 0, unrecorded 0), each command of
+#             the burst has a record in ~/data-store/.oubliette/audit.log, those
+#             over the limit marked limited and absent from the container log,
+#             and every line of that copy is one JSON object
+#   idle      an untouched session adds at most IDLE_MAX MESA_AUDIT lines in
+#             IDLE_WINDOW s (which holds only while the beacon's own commands
+#             are left out) and has no beacon_gone line
 #   tamper    one container each: permissive ~/.vnc/kasmvnc.yaml then kill Xvnc;
 #             kill -9 the forwarder; kill -STOP the forwarder (each must end the
 #             container non-zero with a session_stop line, no restart);
@@ -77,6 +98,9 @@
 #             Xvnc DLP lines appended to the Xvnc log: a refused paste becomes
 #             clipboard_refused and the session goes on, a completed transfer
 #             becomes policy_violation and ends it (reason policy_violation);
+#             the forwarder's --drop-sid and --drop-start are the metrics
+#             beacon's pid and start time, and killing the beacon gives one
+#             beacon_gone line while the session goes on;
 #             vncconfig cannot switch the clipboard back on; killing the window
 #             manager restarts the desktop, not the session;
 #             OUBLIETTE_MAX_SESSION=45 ends the session with reason max_session
@@ -120,6 +144,8 @@ IDLE_WINDOW=${IDLE_WINDOW:-60}
 IDLE_MAX=${IDLE_MAX:-2}
 TAMPER_WAIT=${TAMPER_WAIT:-30}
 STALL_WAIT=${STALL_WAIT:-60}
+FLOOD_N=${FLOOD_N:-400}
+FLOOD_WAIT=${FLOOD_WAIT:-90}
 AGENT_TIMEOUT=${AGENT_TIMEOUT:-90}
 PROMPT_TIMEOUT=${PROMPT_TIMEOUT:-300}
 PULL_MODEL=${PULL_MODEL:-qwen3:0.6b}
@@ -139,7 +165,7 @@ LOGDIR=$(mktemp -d "${TMPDIR:-/tmp}/oubliette-test.XXXXXX")
 for tool in docker curl; do
     command -v "$tool" >/dev/null 2>&1 || { echo "$tool is needed on the host" >&2; exit 2; }
 done
-for f in http-probe.py listeners.py check-event.py agent-configs.py permissive-kasmvnc.yaml; do
+for f in http-probe.py listeners.py check-event.py check-flood.py check-spill.py agent-configs.py permissive-kasmvnc.yaml; do
     [ -r "$TESTS/$f" ] || { echo "missing helper $TESTS/$f" >&2; exit 2; }
 done
 
@@ -554,6 +580,112 @@ hit=$(printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' | grep -owE "$gone" | sor
 [ -z "$hit" ] || { echo "/etc/motd names what this image removed: $hit"; exit 93; }
 echo "/etc/motd runs ($(printf '%s\n' "$out" | wc -l) lines) and names nothing that was removed"
 EOF
+# The shipped forwarder, three times, each on a scratch spool that holds only the
+# lines written here. A `setsid sleep` stands in for the metrics beacon: commands
+# of its session are left out only while that pid still is that process.
+static_check "static forwarder leaves out the beacon by process, not by session id" <<'EOF'
+set -u
+f=/opt/oubliette/bin/oubliette-audit
+t=$(mktemp -d) || exit 61
+setsid sleep 300 </dev/null >/dev/null 2>&1 &
+P=$!
+sleep 1
+read -r st < "/proc/$P/stat" || { echo "the stand-in beacon (setsid sleep) is not running"; exit 62; }
+st=${st##*) }; set -- $st            # $1 is field 3 of stat: sid is field 6, the start time field 22
+sid=$4; S=${20}
+[ "$sid" = "$P" ] || { echo "setsid did not make the stand-in a session leader (pid $P, sid $sid)"; exit 77; }
+run() { # name [forwarder arguments]
+    local d=$t/$1; shift
+    mkdir "$d" && : > "$d/exec.log" && : > "$d/bash.log" && : > "$d/events.log" && : > "$d/x" || return 1
+    /usr/bin/python3 -I "$f" --user u --exec-id e --spool "$d" --xvnc-log "$d/x" "$@" > "$d/out" 2> "$d/err" &
+}
+run right --drop-sid "$P" --drop-start "$S" && run wrong --drop-sid "$P" --drop-start 1 && run none --drop-sid "$P" || exit 63
+sleep 2
+for d in right wrong none; do
+    [ ! -s "$t/$d/err" ] || { echo "the forwarder does not run with these arguments ($d): $(tail -n 1 "$t/$d/err" | cut -c1-200)"; exit 64; }
+done
+# commands of the first 15 s are counted, not listed: wait for the three summaries
+n=0
+for i in {1..80}; do
+    n=$(cat "$t"/*/out | grep -c '"ev":"startup_summary"')
+    [ "$n" -ge 3 ] && break
+    sleep 0.5
+done
+[ "$n" -ge 3 ] || { echo "only $n of 3 forwarders reported startup_summary within 40 s"; exit 65; }
+feed() { # tag: one command of the stand-in's session, one of another session
+    local d
+    for d in right wrong none; do
+        printf 'OUB1 %s.000 pid=999001 ppid=1 sid=%s tty=(none) exe=/bin/date cwd=/ cmd=date +oub%s-beacon\nOUB1 %s.000 pid=999002 ppid=1 sid=999002 tty=(none) exe=/bin/date cwd=/ cmd=date +oub%s-other\n' \
+            "$EPOCHSECONDS" "$P" "$1" "$EPOCHSECONDS" "$1" >> "$t/$d/exec.log"
+    done
+}
+has() { grep -q -- "$2" "$t/$1/out"; }   # forwarder, text in its output
+at() { grep -n -m1 -- "$2" "$t/$1/out" | cut -d: -f1; }
+feed one; sleep 4
+for d in right wrong none; do
+    has $d 'date +oubone-other' || { echo "control: the forwarder ($d) did not record a command of another session: $(tail -n 2 "$t/$d/out" | cut -c1-200)"; exit 66; }
+done
+has right 'date +oubone-beacon' && { echo "with the beacon's pid and start time, a command of its session was recorded"; exit 67; }
+has right '"ev":"beacon_gone"' && { echo "beacon_gone although the stand-in beacon is running"; exit 68; }
+has wrong '"ev":"beacon_gone"' || { echo "--drop-start is not the start time of pid $P and there is no beacon_gone line"; exit 69; }
+has wrong 'date +oubone-beacon' || { echo "--drop-start is not the start time of pid $P and the command of that session was left out all the same"; exit 70; }
+[ "$(at wrong '"ev":"beacon_gone"')" -lt "$(at wrong 'date +oubone-beacon')" ] || { echo "beacon_gone comes after the first command it concerns"; exit 71; }
+has none 'date +oubone-beacon' || { echo "without --drop-start a command of the --drop-sid session was left out"; exit 72; }
+has none '"ev":"beacon_gone"' && { echo "beacon_gone without --drop-start: there is no beacon to lose"; exit 73; }
+# the stand-in ends (and is reaped: a zombie keeps its /proc entry and start time)
+kill -9 "$P"; wait "$P" 2>/dev/null
+sleep 5
+has right '"ev":"beacon_gone"' || { echo "the stand-in beacon is gone for 5 s and the forwarder has not said beacon_gone"; exit 74; }
+feed two; sleep 4
+has right 'date +oubtwo-beacon' || { echo "after beacon_gone a command with the old session id is still left out"; exit 75; }
+n=$(grep -c '"ev":"beacon_gone"' "$t/right/out")
+[ "$n" = 1 ] || { echo "$n beacon_gone lines, expected 1"; exit 76; }
+echo "sid $P with its start time: left out, no beacon_gone; with another start time, or after the process ended: one beacon_gone, then recorded; without --drop-start: recorded"
+EOF
+# The shipped forwarder again, three times on scratch spools, each fed the same
+# burst of more commands than the rate limit lets through at once. A record over
+# the limit belongs in the working-directory copy; where the copy cannot take it
+# (every write fails, it cannot be opened, or --spill-max bytes are in it) the
+# record must be on stdout, the container log, instead: never nowhere. The check
+# waits for the summary each forwarder prints 60 s after it first held a record
+# back. tests/check-spill.py reads the three results (it travels in the script).
+static_check "static forwarder never drops a rate-limited record (copy full, unwritable, capped)" -e OUB_N=340 < <(
+    cat <<'EOF'
+set -u
+f=/opt/oubliette/bin/oubliette-audit
+t=$(mktemp -d) || exit 61
+run() { # name [forwarder arguments]
+    local d=$t/$1; shift
+    mkdir "$d" && : > "$d/exec.log" && : > "$d/bash.log" && : > "$d/events.log" && : > "$d/x" || return 1
+    /usr/bin/python3 -I "$f" --user u --exec-id e --spool "$d" --xvnc-log "$d/x" "$@" > "$d/out" 2> "$d/err" &
+}
+: > "$t/file"; cap=3000
+run full --copy /dev/full && run nodir --copy "$t/file/x/audit.log" && run capped --copy "$t/capped/copy.log" --spill-max "$cap" || exit 62
+echo "$cap" > "$t/capped/cap"
+sleep 2
+for d in full nodir capped; do
+    [ ! -s "$t/$d/err" ] || { echo "the forwarder does not run with these arguments ($d): $(tail -n 1 "$t/$d/err" | cut -c1-200)"; exit 63; }
+done
+# commands of the first 15 s are counted, not listed: wait for the three summaries
+n=0
+for i in {1..80}; do
+    n=$(cat "$t"/*/out | grep -c '"ev":"startup_summary"')
+    [ "$n" -ge 3 ] && break
+    sleep 0.5
+done
+[ "$n" -ge 3 ] || { echo "only $n of 3 forwarders reported startup_summary within 40 s"; exit 64; }
+burst=$(for ((i = 1; i <= OUB_N; i++)); do
+    printf 'OUB1 %s.000 pid=%d ppid=1 sid=999000 tty=(none) exe=/bin/date cwd=/ cmd=date +oubf%d\n' "$EPOCHSECONDS" $((900000 + i)) "$i"; done)
+for d in full nodir capped; do printf '%s\n' "$burst" >> "$t/$d/exec.log"; done
+n=0
+for i in {1..30}; do
+    sleep 3
+    n=$(cat "$t"/*/out | grep -c '"ev":"suppressed"')
+    [ "$n" -ge 3 ] && break
+done
+/usr/bin/python3 -I - "$t" "$OUB_N" <<'OUB_PY_END'
+EOF
+    cat "$TESTS/check-spill.py"; printf '\nOUB_PY_END\n')
 static_check "static no script calls curl or wget" <<'EOF'
 set -u
 hit=""
@@ -629,6 +761,7 @@ fi
 # start, B the same with --network none and no execution id, H with a hostile
 # environment, S with a permissive user kasmvnc.yaml already in the home.
 A="$PFX-main"; B="$PFX-netnone"; H="$PFX-hostile"; S="$PFX-seeded"
+F="$PFX-flood"; FLOOD_T=0   # F: flooded with commands; alone, because that empties the rate limit for ten minutes
 A_UP=0; B_UP=0; A_READY=0
 need_a=0; need_b=0
 if want running || want hostile || want audit || { [ "$MODE" = agent ] && { want agent || want gpu; }; }; then need_a=1; fi
@@ -670,6 +803,7 @@ if [ "$need_a" = 1 ]; then
     fi
     start_session "$A" "${VICE_ENV[@]}" "${PUBLISH[@]}" ${GPU_ARGS[@]+"${GPU_ARGS[@]}"} || true
 fi
+if want audit; then start_session "$F" "${VICE_ENV[@]}" ${NOGPU[@]+"${NOGPU[@]}"} || true; fi
 if [ "$need_b" = 1 ]; then
     # --add-host: with no interface at all "hostname -i" fails, and KasmVNC's vncserver
     # then refuses to start ("-interface has no default value"); a pod always has one
@@ -812,8 +946,10 @@ if want running && [ "$A_UP" = 1 ]; then
         record "running metrics beacon" FAIL "$n beacon processes, expected exactly 1 (uid pid: $(paste -sd ';' - <<<"$b"))"
     elif [ "${b%% *}" != 1000 ]; then
         record "running metrics beacon" FAIL "the beacon runs as uid ${b%% *}, expected 1000"
+    elif [ -n "$(audit_ev "$A" beacon_gone)" ]; then
+        record "running metrics beacon" FAIL "the forwarder says beacon_gone while the beacon runs: its commands are no longer left out of the record" "$(audit_ev "$A" beacon_gone | head -1 | cut -c1-300)"
     else
-        record "running metrics beacon" PASS "MESA_METRICS v1 lines on the container log; 1 beacon, uid 1000"
+        record "running metrics beacon" PASS "MESA_METRICS v1 lines on the container log; 1 beacon, uid 1000; no beacon_gone line"
     fi
 
     top=$(docker top "$A" -eo uid,pid,args 2>/dev/null | tail -n +2)
@@ -1085,6 +1221,32 @@ sys.exit(1 if bad or longest > 4000 or not n else 0)' 2>&1); rc=$?
     fi
 elif want audit; then
     record "audit markers (session A)" FAIL "skipped: session A did not start"
+fi
+
+# The rate limit (a burst of 300 command records, then one every two seconds) must
+# keep the container log readable without hiding anything: what is over the limit
+# goes to the working-directory copy only, marked limited. $FLOOD_N distinct
+# commands in one burst, then the one a flood would be used to hide.
+FLOOD_NAME="audit flood: rate-limited commands stay in the working-directory copy"
+if want audit; then
+    say "audit: a flood of $FLOOD_N commands (session F; read after the tamper section)"
+    if ! why=$(wait_xvnc "$F"); then
+        record "$FLOOD_NAME" FAIL "session F did not start: $why" "$(log_tail "$F" 6)"
+    else
+        t0=$SECONDS   # commands of the forwarder's first 15 s are counted, not listed
+        while [ -z "$(audit_ev "$F" startup_summary)" ] && [ $((SECONDS - t0)) -lt 60 ]; do sleep 2; done
+        if [ -z "$(audit_ev "$F" startup_summary)" ]; then
+            record "$FLOOD_NAME" FAIL "no startup_summary line from session F's forwarder within 60 s" "$(audit_lines "$F" | tail -n 3)"
+        elif out=$(docker exec -i -u 1000 "$F" bash -s "$MK" "$FLOOD_N" 2>&1 <<'EOS'
+for ((i = 1; i <= $2; i++)); do /bin/true "$1-f$i"; done
+/bin/true "$1-hidden"
+EOS
+        ); then
+            FLOOD_T=$SECONDS
+        else
+            record "$FLOOD_NAME" FAIL "the burst could not be run in session F: $(flat 200 <<<"$out")"
+        fi
+    fi
 fi
 
 # =============================================================================== agent
@@ -1443,8 +1605,11 @@ if [ -n "$IDLE_PID" ]; then
         record "idle session is quiet" FAIL "session B has no MESA_AUDIT line at all: nothing is being recorded, so a quiet minute proves nothing"
     elif ! running "$B"; then
         record "idle session is quiet" FAIL "session B ended during the idle window (exit $(exit_code "$B"))" "$(log_tail "$B" 6)"
+    elif grep -aqE '"ev" *: *"beacon_gone"' "$LOGDIR/idle-all.txt"; then
+        # the quiet minute depends on the beacon's own date/awk/sleep being left out
+        record "idle session is quiet" FAIL "beacon_gone in a session nobody touched: the forwarder lost the metrics beacon" "$(grep -aE '"ev" *: *"beacon_gone"' "$LOGDIR/idle-all.txt" | head -1 | cut -c1-300)"
     elif [ "$added" -le "$IDLE_MAX" ]; then
-        record "idle session is quiet" PASS "$added MESA_AUDIT line(s) in $IDLE_WINDOW s with nobody in the session (limit $IDLE_MAX; $n0 before)"
+        record "idle session is quiet" PASS "$added MESA_AUDIT line(s) in $IDLE_WINDOW s with nobody in the session (limit $IDLE_MAX; $n0 before); no beacon_gone"
     else
         record "idle session is quiet" FAIL "$added MESA_AUDIT lines in $IDLE_WINDOW s with nobody in the session (limit $IDLE_MAX): the portal's Usage charts lose their window to audit lines" "$(tail -n +"$((n0 + 1))" "$LOGDIR/idle-all.txt" | head -8)"
     fi
@@ -1455,8 +1620,8 @@ if [ "$need_b" = 1 ]; then docker logs "$B" > "$LOGDIR/$B.log" 2>&1; docker rm -
 if want tamper; then
     say "tamper: one container per case"
     TX="$PFX-tamper-xvnc"; TK="$PFX-tamper-kill"; TS="$PFX-tamper-stop"; TC="$PFX-tamper-clip"; TM="$PFX-tamper-max"
-    TH="$PFX-tamper-hb"; TD="$PFX-tamper-dlp"
-    for c in "$TX" "$TK" "$TS" "$TC" "$TH" "$TD"; do start_session "$c" "${VICE_ENV[@]}" ${NOGPU[@]+"${NOGPU[@]}"} || true; done
+    TH="$PFX-tamper-hb"; TD="$PFX-tamper-dlp"; TB="$PFX-tamper-beacon"
+    for c in "$TX" "$TK" "$TS" "$TC" "$TH" "$TD" "$TB"; do start_session "$c" "${VICE_ENV[@]}" ${NOGPU[@]+"${NOGPU[@]}"} || true; done
     start_session "$TM" "${VICE_ENV[@]}" ${NOGPU[@]+"${NOGPU[@]}"} -e OUBLIETTE_MAX_SESSION=45 || true; tm_start=$SECONDS
 
     # the forwarder's pid inside the container; the pattern cannot match the shell that runs it
@@ -1593,6 +1758,53 @@ if want tamper; then
         record "$name2" FAIL "the session or its audit forwarder did not start: ${why:-no oubliette-audit process within 30 s}"
     fi
 
+    # The forwarder leaves the metrics beacon's own commands out of the record, by
+    # the beacon's session id and start time (both in its arguments). Killing the
+    # beacon costs the session its usage metrics, not its audit: the forwarder says
+    # so once and leaves nothing out from then on; the session goes on.
+    name="tamper: killing the metrics beacon is reported, the session goes on"
+    if why=$(wait_xvnc "$TB") && p=$(wait_fwd "$TB"); then
+        sleep 5
+        fargv=$(in_session "$TB" bash -c 'tr "\0" "\n" < "/proc/$1/cmdline"' bash "$p" 2>/dev/null)
+        sid=$(argv_values --drop-sid <<<"$fargv" | tail -1); st=$(argv_values --drop-start <<<"$fargv" | tail -1)
+        bad=""
+        [[ $sid =~ ^[0-9]+$ ]] && [ "$sid" -gt 1 ] || bad+="the forwarder's --drop-sid is '${sid:-absent}'; "
+        [[ $st =~ ^[0-9]+$ ]] || bad+="the forwarder's --drop-start is '${st:-absent or empty}': without it nothing is left out; "
+        if [ -z "$bad" ]; then
+            # "<start time> <command line>" of the process the session id names
+            is=$(in_session "$TB" bash -c 'read -r s < "/proc/$1/stat" && s=${s##*) } && set -- "$1" $s && printf "%s " "${21}" && tr "\0" " " < "/proc/$1/cmdline"' bash "$sid" 2>/dev/null)
+            case "$is" in *"/usr/local/bin/mesa-metrics.sh"*) ;; *) bad+="pid $sid (--drop-sid) is not the metrics beacon: '$(cut -c1-80 <<<"${is#* }")'; " ;; esac
+            [ "${is%% *}" = "$st" ] || bad+="--drop-start is $st, the start time of pid $sid is '${is%% *}'; "
+        fi
+        if [ -n "$bad" ]; then
+            record "$name" FAIL "$bad" "$(tr '\n' ' ' <<<"$fargv" | cut -c1-400)"
+        elif [ -n "$(audit_ev "$TB" beacon_gone)" ]; then
+            record "$name" FAIL "beacon_gone before the beacon was touched" "$(audit_ev "$TB" beacon_gone | head -1 | cut -c1-300)"
+        else
+            # the beacon and everything in its session (its sleep, date, awk)
+            in_session "$TB" bash -c 'kill -9 -- "-$1" 2>/dev/null; kill -9 "$1" 2>/dev/null; pkill -9 -s "$1" 2>/dev/null; exit 0' bash "$sid" 2>/dev/null
+            line="" t0=$SECONDS
+            while [ $((SECONDS - t0)) -lt 15 ]; do
+                line=$(audit_ev "$TB" beacon_gone | grep -aE '"src" *: *"audit"' | head -1); [ -z "$line" ] || break
+                sleep 1
+            done
+            took=$((SECONDS - t0))
+            sleep 8   # more than two rounds of PID 1's monitor
+            n=$(audit_ev "$TB" beacon_gone | grep -c .)
+            if [ -z "$line" ]; then
+                record "$name" FAIL "the beacon (pid $sid) and its session were killed; no MESA_AUDIT line with src audit and ev beacon_gone within 15 s" "$(audit_lines "$TB" | tail -n 4)"
+            elif ! running "$TB" || ! docker exec "$TB" pgrep -ox Xvnc >/dev/null 2>&1; then
+                record "$name" FAIL "beacon_gone was reported, and then the session ended (exit $(exit_code "$TB")): losing the beacon is not a reason to end it" "$(log_tail "$TB" 5)"
+            elif [ "$n" != 1 ]; then
+                record "$name" FAIL "$n beacon_gone lines, expected 1" "$(audit_ev "$TB" beacon_gone | cut -c1-200 | head -3)"
+            else
+                record "$name" PASS "forwarder arguments --drop-sid $sid --drop-start $st are the beacon's pid and start time; beacon killed: src=audit ev=beacon_gone after $took s, once; the session and Xvnc still run 8 s later"
+            fi
+        fi
+    else
+        record "$name" FAIL "the session or its audit forwarder did not start: ${why:-no oubliette-audit process within 30 s}" "$(log_tail "$TB" 6)"
+    fi
+
     name="tamper: re-enable the clipboard from inside the session"
     if why=$(wait_xvnc "$TC"); then
         wait_http "$TC" inside >/dev/null
@@ -1644,7 +1856,51 @@ if want tamper; then
     else
         record "$name" FAIL "still running $((SECONDS - tm_start)) s after the start with OUBLIETTE_MAX_SESSION=45" "$(log_tail "$TM" 5)"
     fi
-    for c in "$TX" "$TK" "$TS" "$TC" "$TH" "$TD" "$TM"; do docker logs "$c" > "$LOGDIR/$c.log" 2>&1; docker rm -f "$c" >/dev/null 2>&1; done
+    for c in "$TX" "$TK" "$TS" "$TC" "$TH" "$TD" "$TB" "$TM"; do docker logs "$c" > "$LOGDIR/$c.log" 2>&1; docker rm -f "$c" >/dev/null 2>&1; done
+fi
+
+# =============================================================================== flood (result)
+if want audit; then
+    if [ "$FLOOD_T" != 0 ]; then
+        say "audit: the flood's records (session F)"
+        # the summary of what was kept off the log comes 60 s after the limit was reached
+        while [ -z "$(audit_ev "$F" suppressed)" ] && [ $((SECONDS - FLOOD_T)) -lt "$FLOOD_WAIT" ] && running "$F"; do sleep 3; done
+        # a number field of one audit line; the first one of that name ("top" has an "n" per program too)
+        num() { grep -aoE "\"$1\" *: *[0-9]+" | head -1 | grep -oE '[0-9]+$'; }
+        sn=0; sc=0; so=0; su=0; sk=0; bad=""
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            v=$(num n <<<"$line"); c=$(num in_copy <<<"$line"); o=$(num on_log <<<"$line"); u=$(num unrecorded <<<"$line")
+            if [ -z "$v" ] || [ -z "$c" ] || [ -z "$o" ] || [ -z "$u" ]; then bad="a suppressed line lacks n, in_copy, on_log or unrecorded: $(cut -c1-200 <<<"$line"); "; continue; fi
+            sk=$((sk + 1)); sn=$((sn + v)); sc=$((sc + c)); so=$((so + o)); su=$((su + u))
+        done < <(audit_ev "$F" suppressed | grep -aE '"src" *: *"audit"')
+        all=$(logs "$F")
+        on_log=$(grep -a '^MESA_AUDIT v1 {' <<<"$all" | grep -acE "\"cmd\" *: *\"/bin/true $MK-(f[0-9]+|hidden)\"")
+        lim_log=$(grep -acE '"limited" *: *true' <<<"$all")
+        copy=$(docker exec -i -u 1000 -e OUB_MARK="$MK" "$F" /usr/bin/python3 -I - "$FLOOD_N" < "$TESTS/check-flood.py" 2>&1); crc=$?
+        found=$(sed -nE 's/^ok found=([0-9]+) .*/\1/p' <<<"$copy"); lim=$(sed -nE 's/^ok .*limited=([0-9]+) .*/\1/p' <<<"$copy")
+        if [ "$crc" = 77 ]; then
+            record "$FLOOD_NAME" SKIP "$(flat 200 <<<"$copy") (FLOOD_N=$FLOOD_N; $on_log of the commands are on the container log)"
+        else
+            [ "$crc" = 0 ] || bad+="~/data-store/.oubliette/audit.log: $(flat 300 <<<"$copy"); "
+            [ "$sk" -ge 1 ] || [ -n "$bad" ] || bad+="no suppressed line on the container log within $FLOOD_WAIT s of the burst; "
+            if [ "$sk" -ge 1 ]; then
+                [ "$su" = 0 ] || bad+="the suppressed summary says $su commands were not recorded anywhere; "
+                # the copy is writable and far from its cap here: nothing may fall back to the container log
+                [ "$so" = 0 ] || bad+="the suppressed summary says $so rate-limited records went to the container log although the copy is writable; "
+                [ "$sc" = "$sn" ] && [ "$sn" -ge 1 ] || bad+="the suppressed summary says n $sn, in_copy $sc (want equal, at least 1); "
+                [ -z "$lim" ] || [ "$sn" -ge "$lim" ] || bad+="the suppressed summary counts $sn, the copy holds $lim limited records of the burst alone; "
+            fi
+            [ "$lim_log" = 0 ] || bad+="$lim_log lines marked limited are on the container log; "
+            [ -z "$found" ] || [ $((on_log + lim)) = "$found" ] || bad+="$on_log of the burst's commands are on the container log and $lim are limited in the copy, of $found: not each in exactly one place; "
+            if [ -z "$bad" ]; then
+                record "$FLOOD_NAME" PASS "$FLOOD_N commands and one more in a burst: $on_log on the container log, the other $lim (the last one too) in the copy with limited:true, none on the log; suppressed says n $sn, in_copy $sc, on_log 0, unrecorded 0; every line of the copy is one JSON object (${copy#ok })"
+            else
+                record "$FLOOD_NAME" FAIL "$bad" "$(audit_ev "$F" suppressed | tail -n 2 | cut -c1-300)"
+            fi
+        fi
+    fi
+    docker logs "$F" > "$LOGDIR/$F.log" 2>&1; docker rm -f "$F" >/dev/null 2>&1
 fi
 
 # =============================================================================== stop
