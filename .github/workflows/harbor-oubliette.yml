@@ -2,7 +2,9 @@ name: harbor-oubliette
 
 # KASM Ubuntu Oubliette, USER variant only (oubliette/Dockerfile on the published
 # CPU image, at the digest pinned in oubliette/Makefile): build, run oubliette/test-oubliette.sh on the
-# built image, and push only if the tests pass. Manual.
+# built image, and push only if the tests pass. Manual. With the `push` input
+# off it builds and tests only: nothing is logged in to and nothing is pushed,
+# and a tag that is already on Harbor is not refused.
 #
 # The tag is `make -C oubliette print-tag` (<version>-<image_rev>). A tag is
 # never pushed twice: the job stops if it is already on Harbor, so bump
@@ -19,6 +21,11 @@ name: harbor-oubliette
 # commit, not by switching back to a tag.
 on:
   workflow_dispatch:
+    inputs:
+      push:
+        description: "Push the image when the tests pass. Off: build and test only, also for a tag that is already on Harbor."
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -126,6 +133,7 @@ jobs:
       # for a free tag. Read anonymously, like the base: if the project ever
       # stops being public this fails closed.
       - name: Refuse a tag that is already on Harbor
+        if: ${{ inputs.push }}
         env:
           IMAGE: ${{ steps.tag.outputs.image }}
         run: |
@@ -173,6 +181,7 @@ jobs:
       # anonymously: the vice project is public. The credentials are on the
       # runner for the push and nothing else.
       - name: Login to Harbor
+        if: ${{ inputs.push }}
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
         with:
           registry: harbor.cyverse.org
@@ -182,6 +191,7 @@ jobs:
       # Checked again right before the push: the build and test take a while.
       # Same rule as the first check: only "not found" lets the push go on.
       - name: Push
+        if: ${{ inputs.push }}
         env:
           IMAGE: ${{ steps.tag.outputs.image }}
         run: |
@@ -196,6 +206,7 @@ jobs:
           docker push "$IMAGE"
 
       - name: Image digest
+        if: ${{ inputs.push }}
         env:
           IMAGE: ${{ steps.tag.outputs.image }}
           BASE_REF: ${{ steps.base.outputs.ref }}
