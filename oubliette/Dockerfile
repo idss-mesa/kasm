@@ -112,6 +112,10 @@ COPY --from=init-build /oubliette-init-${OUBLIETTE_VARIANT} /usr/local/sbin/oubl
 COPY --chmod=755 vnc_startup.sh /dockerstartup/vnc_startup.sh
 COPY --chmod=644 kasmvnc.yaml /etc/kasmvnc/kasmvnc.yaml
 COPY --chmod=644 snoopy.ini /etc/snoopy.ini
+# The directory is made here, with its mode: a COPY --chmod into a directory that
+# does not exist yet gives the directory that mode too in newer BuildKit (644: the
+# session user could not enter it), and 755 in older ones.
+RUN install -d -o root -g root -m 755 /etc/oubliette /opt/oubliette /opt/oubliette/bin
 COPY --chmod=644 bash-audit.sh bashrc-audit.sh /etc/oubliette/
 COPY --chmod=755 oubliette-audit.py /opt/oubliette/bin/oubliette-audit
 COPY --chmod=755 oubliette-check.sh /opt/oubliette/bin/oubliette-check
@@ -198,6 +202,17 @@ RUN keep="HOME PATH LANG LANGUAGE LC_ALL SHELL TERM TZ DISPLAY DISTRO STARTUPDIR
 # ---- 5. checks as the session user ---------------------------------------------------
 
 USER 1000
+# Everything a session reads as uid 1000 must be readable by uid 1000: root, who
+# builds the image, can enter a directory of any mode, so only this user can tell.
+RUN for f in /etc/oubliette/session-env /etc/oubliette/bash-audit.sh /etc/oubliette/bashrc-audit.sh \
+             /etc/oubliette/release /etc/oubliette/variant /etc/kasmvnc/kasmvnc.yaml /etc/snoopy.ini \
+             /opt/oubliette/bin/oubliette-audit /opt/oubliette/bin/oubliette-check \
+             /opt/oubliette/bin/oubliette-notice /dockerstartup/vnc_startup.sh /etc/motd; do \
+        [ -r "$f" ] || { echo "uid $(id -u) cannot read $f: $(ls -ld "$(dirname "$f")" 2>&1)" >&2; exit 1; }; \
+    done && \
+    for d in /etc/oubliette /opt/oubliette /opt/oubliette/bin; do \
+        [ "$(stat -c '%U %a' "$d")" = "root 755" ] || { echo "$d is $(stat -c '%U %a' "$d"), expected root 755" >&2; exit 1; }; \
+    done && echo "policy files readable by uid $(id -u)"
 # The policy must parse in this KasmVNC (an unknown key stops the desktop), and
 # the flags the session depends on must reach Xvnc. vncserver writes into HOME
 # even on a dry run, so it gets a throwaway one.

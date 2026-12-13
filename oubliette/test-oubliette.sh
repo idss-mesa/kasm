@@ -720,8 +720,12 @@ EOF
 # the repository's verify-audit.py must accept each stdout with its copy (an
 # empty file where no copy can exist). tests/check-spill.py reads the four
 # results (both scripts travel in the script: nothing of the test is in the image).
-static_check "static forwarder never drops a rate-limited record (copy full, unwritable, a FIFO, capped)" \
-    -e OUB_N=340 --tmpfs /oub-full:rw,size=64k,mode=1777 < <(
+# The script of a check that carries files is printed by a function, not written
+# inside <( ): bash 5.2 rebuilds the text of a process substitution from what it
+# parsed and loses the ';' after a command that follows a here-document there,
+# so `echo ...; cat file; printf ...` became one echo (bash 4.4 runs the text as
+# written).
+spill_script() {
     cat <<'EOF'
 set -u
 f=/opt/oubliette/bin/oubliette-audit
@@ -783,7 +787,10 @@ for d in full nodir fifo capped; do
 done
 /usr/bin/python3 -I - "$t" "$OUB_N" <<'OUB_PY_END'
 EOF
-    cat "$TESTS/check-spill.py"; printf '\nOUB_PY_END\n')
+    cat "$TESTS/check-spill.py"; printf '\nOUB_PY_END\n'
+}
+static_check "static forwarder never drops a rate-limited record (copy full, unwritable, a FIFO, capped)" \
+    -e OUB_N=340 --tmpfs /oub-full:rw,size=64k,mode=1777 < <(spill_script)
 # A record over the limit is in the copy only, and the copy is the session user's
 # file: what makes a change to it visible is the checkpoint on the container log.
 # That holds only if the checkpoint is on the log before the records it covers
@@ -795,7 +802,7 @@ EOF
 # verify-audit.py must object once the last three are taken out of the copy.
 # (The pair as left need not verify: a checkpoint may be ahead of its records.)
 # tests/check-commit.py reads the result.
-static_check "static forwarder commits rate-limited records before writing them (killed mid-burst)" -e OUB_N=200000 < <(
+commit_script() {
     cat <<'EOF'
 set -u
 f=/opt/oubliette/bin/oubliette-audit
@@ -828,7 +835,9 @@ EOF
     cat <<'EOF'
 /usr/bin/python3 -I - "$d" "$OUB_N" "$t/verify-audit.py" <<'OUB_PY_END'
 EOF
-    cat "$TESTS/check-commit.py"; printf '\nOUB_PY_END\n')
+    cat "$TESTS/check-commit.py"; printf '\nOUB_PY_END\n'
+}
+static_check "static forwarder commits rate-limited records before writing them (killed mid-burst)" -e OUB_N=200000 < <(commit_script)
 static_check "static no script calls curl or wget" <<'EOF'
 set -u
 hit=""
