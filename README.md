@@ -105,7 +105,9 @@ Two [Jetstream2](https://jetstream-cloud.org) servers are pre-registered for eve
 
 Both include tools that create, change and delete live resources (instances,
 volumes, floating IPs, DNS records). Keep your agent's tool-approval prompts on
-when you use them.
+when you use them. OpenCode, which runs MCP tools without asking by default, is
+set to ask before every `jetstream` and `jetstream-auth` tool except the three
+docs tools.
 
 ## Connect AI Verde LLMs
 

@@ -23,6 +23,13 @@
       }
     }
   },
+  "permission": {
+    "jetstream_*": "ask",
+    "jetstream-auth_*": "ask",
+    "jetstream_list_docs": "allow",
+    "jetstream_get_doc": "allow",
+    "jetstream_search_docs": "allow"
+  },
   "mcp": {
     "irods": {
       "type": "remote",
