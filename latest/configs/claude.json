@@ -26,6 +26,16 @@
       "type": "http",
       "url": "https://de.cyverse.org/formation/mcp"
     },
+    "jetstream": {
+      "type": "stdio",
+      "command": "/usr/local/bin/jetstream-mcp",
+      "args": ["--git-url", "https://gitlab.com/jetstream-cloud/jetstream2/docs.git"],
+      "env": {}
+    },
+    "jetstream-auth": {
+      "type": "http",
+      "url": "https://mcp.jetstream-cloud.org/mcp"
+    },
     "filesystem": {
       "type": "stdio",
       "command": "/home/kasm-user/.npm-global/bin/mcp-server-filesystem",

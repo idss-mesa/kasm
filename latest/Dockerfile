@@ -31,6 +31,9 @@ ARG CODEX_VERSION=0.164.0
 ARG CCR_VERSION=3.1.3
 ARG MCP_FS_VERSION=2.0.1
 ARG OPENCODE_VERSION=1.19.4
+# jetstream-mcp release binary (x86_64 only upstream; see the install step)
+ARG JETSTREAM_MCP_VERSION=v0.6.0
+ARG JETSTREAM_MCP_SHA256_AMD64=a468e9138d0caec27d40d07d7c3022dde85b0adc05493f95c720e786aa7c6eae
 
 # System dependencies: upstream set plus the MESA stack. `apt-get upgrade` first:
 # the Kasm rolling base lags Ubuntu security updates (openssl, linux-libc-dev, ...)
@@ -85,6 +88,17 @@ RUN curl -fsSL -o /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETA
     cd /tmp/irods-mcp-server && \
     CGO_ENABLED=0 GOPATH=/tmp/go GOCACHE=/tmp/go-cache /usr/local/go/bin/go build -o /usr/local/bin/irods-mcp-server ./cmd/main.go && \
     cd / && rm -rf /tmp/irods-mcp-server /tmp/go /tmp/go-cache
+
+# jetstream-mcp: Jetstream2 docs + OpenStack MCP server (pinned + sha256)
+# https://gitlab.com/jetstream-cloud/jetstream2/jetstream-mcp
+# Upstream publishes an x86_64 binary only. On other arches the launcher shim
+# /usr/local/bin/jetstream-mcp (configs/jetstream-mcp-shim.sh) says so, and the
+# hosted jetstream-auth server in the agent configs still works.
+RUN if [ "$TARGETARCH" = "amd64" ]; then \
+      curl -fsSL -o /tmp/jetstream-mcp "https://gitlab.com/api/v4/projects/84940590/packages/generic/jetstream-mcp/${JETSTREAM_MCP_VERSION}/jetstream-mcp-x86_64-linux-gnu" && \
+      echo "${JETSTREAM_MCP_SHA256_AMD64}  /tmp/jetstream-mcp" | sha256sum -c - && \
+      install -D -m 755 /tmp/jetstream-mcp /usr/local/libexec/jetstream-mcp && rm -f /tmp/jetstream-mcp; \
+    else echo "jetstream-mcp: no ${TARGETARCH} build upstream, skipped"; fi
 
 # GoCommands (pinned + sha256; not self-upgraded from ~/.bashrc any more)
 # https://learning.cyverse.org/ds/gocommands/
@@ -173,6 +187,7 @@ COPY --chmod=755 osn-mount.sh /usr/local/bin/osn-mount.sh
 COPY --chmod=755 configs/aiverde-setup.sh /usr/local/bin/aiverde-setup
 COPY --chmod=755 configs/cyverse-login.sh /usr/local/bin/cyverse-login
 COPY --chmod=755 configs/mesa-mcp-shim.sh /usr/local/bin/mesa-mcp
+COPY --chmod=755 configs/jetstream-mcp-shim.sh /usr/local/bin/jetstream-mcp
 
 COPY --chown=1000:1000 configs/claude.json /home/kasm-user/.claude.json
 COPY --chown=1000:1000 configs/codex-config.toml /home/kasm-user/.codex/config.toml

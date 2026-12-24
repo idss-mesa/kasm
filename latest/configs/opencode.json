@@ -45,6 +45,16 @@
       "url": "https://de.cyverse.org/formation/mcp",
       "enabled": true
     },
+    "jetstream": {
+      "type": "local",
+      "command": ["/usr/local/bin/jetstream-mcp", "--git-url", "https://gitlab.com/jetstream-cloud/jetstream2/docs.git"],
+      "enabled": true
+    },
+    "jetstream-auth": {
+      "type": "remote",
+      "url": "https://mcp.jetstream-cloud.org/mcp",
+      "enabled": true
+    },
     "filesystem": {
       "type": "local",
       "command": ["/home/kasm-user/.npm-global/bin/mcp-server-filesystem", "/home/kasm-user/Desktop", "/home/kasm-user/data-store"],
