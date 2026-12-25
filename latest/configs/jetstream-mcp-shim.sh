@@ -14,6 +14,13 @@
 #   - otherwise drops the credential variables and serves the docs only.
 # Credentials passed as --os-* flags are left alone.
 #
+# It also caps the server's worker threads. Its Tokio runtime starts one
+# worker per CPU it can see: in a container without a CPU limit that is
+# every CPU of the node (258 threads on a 255-core host), in every agent
+# that starts it, against the container's pids limit (4096 in VICE). Two
+# workers are plenty for an MCP server; JETSTREAM_MCP_WORKER_THREADS
+# overrides that.
+#
 # To give an agent the OpenStack tools, source your Jetstream2 openrc (the
 # application-credential one from Horizon) in the shell before starting it.
 # Some tools change or delete live resources in your allocation.
@@ -41,5 +48,11 @@ else
   fi
   unset OS_AUTH_URL $appcred_vars $password_vars
 fi
+
+threads=${JETSTREAM_MCP_WORKER_THREADS:-2}
+case "$threads" in
+  ''|*[!0-9]*|0) threads=2 ;;
+esac
+export TOKIO_WORKER_THREADS="$threads"
 
 exec "$real" "$@"
