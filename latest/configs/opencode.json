@@ -23,6 +23,13 @@
       }
     }
   },
+  "permission": {
+    "jetstream_*": "ask",
+    "jetstream-auth_*": "ask",
+    "jetstream_list_docs": "allow",
+    "jetstream_get_doc": "allow",
+    "jetstream_search_docs": "allow"
+  },
   "mcp": {
     "irods": {
       "type": "remote",
@@ -43,6 +50,16 @@
     "formation": {
       "type": "remote",
       "url": "https://de.cyverse.org/formation/mcp",
+      "enabled": true
+    },
+    "jetstream": {
+      "type": "local",
+      "command": ["/usr/local/bin/jetstream-mcp", "--git-url", "https://gitlab.com/jetstream-cloud/jetstream2/docs.git"],
+      "enabled": true
+    },
+    "jetstream-auth": {
+      "type": "remote",
+      "url": "https://mcp.jetstream-cloud.org/mcp",
       "enabled": true
     },
     "filesystem": {

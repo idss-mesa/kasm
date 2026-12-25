@@ -12,7 +12,7 @@ Built from the `24.04` (published-as-`latest`) variant in [cyverse-vice/kasm-ubu
 | --- | --- |
 | **Desktop** | KasmVNC on port 6901, XFCE session + terminal, Chrome/Firefox, VS Code, and the rest of the Kasm "deluxe" app set from the base |
 | **AI agent CLIs** | Claude Code (`claude`), OpenAI Codex (`codex`), OpenCode (`opencode`), Antigravity (`agy`), Claude Code Router (`ccr`) |
-| **MCP servers** | `irods` (CyVerse Data Store), `mesa` ([mesa-mcp](https://github.com/idss-mesa/mesa-mcp) + [mesa-ducklake](https://github.com/idss-mesa/mesa-ducklake), pinned to `v0.2.0` on DuckDB 2.0: catalog files it creates cannot be opened by DuckDB 1.x), `formation` ([formation-mcp](https://github.com/idss-mesa/formation-mcp), CyVerse DE), `filesystem` — pre-registered for every agent CLI |
+| **MCP servers** | `irods` (CyVerse Data Store), `mesa` ([mesa-mcp](https://github.com/idss-mesa/mesa-mcp) + [mesa-ducklake](https://github.com/idss-mesa/mesa-ducklake), pinned to `v0.2.0` on DuckDB 2.0: catalog files it creates cannot be opened by DuckDB 1.x), `formation` ([formation-mcp](https://github.com/idss-mesa/formation-mcp), CyVerse DE), `jetstream` + `jetstream-auth` ([jetstream-mcp](https://gitlab.com/jetstream-cloud/jetstream2/jetstream-mcp), Jetstream2 docs + OpenStack), `filesystem` — pre-registered for every agent CLI |
 | **DuckDB** | DuckDB 2.0.0 `duckdb` CLI (on `:gpu`, also `import duckdb` in the `pytorch` env). Same major as `mesa`, so it opens the catalogs mesa-ducklake writes |
 | **AI Verde** | `aiverde-setup` helper wires OpenCode + Claude Code (via `ccr`) to `https://llm-api.cyverse.ai` |
 | **CyVerse data** | GoCommands (`gocmd`), iRODS config, `s3fs`/OSN mounts (`osn-mount.sh`), AWS CLI |
@@ -79,6 +79,35 @@ For private-collection access under OpenCode, Codex, and Antigravity, rely on
 `cyverse-login`: the bundled **local** `mesa`/iRODS MCP servers and `gocmd` read
 your `~/.irods` credentials directly (no OAuth) and act as you. Restart an agent
 after logging in so its MCP servers pick up the credentials.
+
+## Jetstream2 MCP servers
+
+Two [Jetstream2](https://jetstream-cloud.org) servers are pre-registered for every agent CLI:
+
+- `jetstream` runs [jetstream-mcp](https://gitlab.com/jetstream-cloud/jetstream2/jetstream-mcp)
+  (`v0.6.0`, pinned) in the container. The Jetstream2 documentation tools
+  (`list_docs`, `search_docs`, `get_doc`) work out of the box. To add its OpenStack
+  tools for your allocation, create an application credential in Horizon, download
+  its openrc, and source it before you start the agent:
+
+  ```bash
+  source ~/app-cred-<name>-openrc.sh   # exports OS_AUTH_URL + OS_APPLICATION_CREDENTIAL_*
+  claude                               # or opencode, goose, ...
+  ```
+
+  Codex does not pass these variables to MCP servers, so under Codex `jetstream`
+  serves the docs only. The launcher (`/usr/local/bin/jetstream-mcp`) ignores
+  empty or incomplete `OS_*` sets and falls back to docs only.
+- `jetstream-auth` is Jetstream's hosted server (`https://mcp.jetstream-cloud.org/mcp`).
+  Sign in from the agent (Claude Code: `/mcp`; Codex: `codex mcp login jetstream-auth`)
+  with your ACCESS identity through CILogon. Its OpenStack tools then act on your
+  own allocation, and no credential is stored in the container.
+
+Both include tools that create, change and delete live resources (instances,
+volumes, floating IPs, DNS records). Keep your agent's tool-approval prompts on
+when you use them. OpenCode, which runs MCP tools without asking by default, is
+set to ask before every `jetstream` and `jetstream-auth` tool except the three
+docs tools.
 
 ## Connect AI Verde LLMs
 

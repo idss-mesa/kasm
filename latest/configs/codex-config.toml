@@ -35,6 +35,18 @@ MESA_MCP_IRODS__ZONE = "iplant"
 url = "https://de.cyverse.org/formation/mcp"
 oauth_resource = "https://de.cyverse.org/formation/mcp"
 
+# jetstream (Jetstream2 docs; OpenStack tools only with a complete OS_* credential
+# set, which Codex does not pass to MCP servers by default) runs the local
+# jetstream-mcp launcher. jetstream-auth is Jetstream's hosted server: sign in
+# with your ACCESS/CILogon identity via `codex mcp login jetstream-auth`, and
+# its OpenStack tools act on your own Jetstream2 allocation.
+[mcp_servers.jetstream]
+command = "/usr/local/bin/jetstream-mcp"
+args = ["--git-url", "https://gitlab.com/jetstream-cloud/jetstream2/docs.git"]
+
+[mcp_servers.jetstream-auth]
+url = "https://mcp.jetstream-cloud.org/mcp"
+
 [mcp_servers.filesystem]
 command = "/home/kasm-user/.npm-global/bin/mcp-server-filesystem"
 args = ["/home/kasm-user/Desktop", "/home/kasm-user/data-store"]
