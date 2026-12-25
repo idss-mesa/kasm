@@ -97,7 +97,9 @@ Two [Jetstream2](https://jetstream-cloud.org) servers are pre-registered for eve
 
   Codex does not pass these variables to MCP servers, so under Codex `jetstream`
   serves the docs only. The launcher (`/usr/local/bin/jetstream-mcp`) ignores
-  empty or incomplete `OS_*` sets and falls back to docs only.
+  empty or incomplete `OS_*` sets and falls back to docs only. It also runs the
+  server with two worker threads instead of one per CPU of the node; set
+  `JETSTREAM_MCP_WORKER_THREADS` to change that.
 - `jetstream-auth` is Jetstream's hosted server (`https://mcp.jetstream-cloud.org/mcp`).
   Sign in from the agent (Claude Code: `/mcp`; Codex: `codex mcp login jetstream-auth`)
   with your ACCESS identity through CILogon. Its OpenStack tools then act on your
